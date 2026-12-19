@@ -94,9 +94,16 @@ def test_labels_and_pages(client):
     assert svg.status_code == 200 and svg.text.startswith("<svg") and "Den C" in svg.text
     png = client.get("/labels/Q2-1.png")
     assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
+    from PIL import Image; import io, zipfile
+    im = Image.open(io.BytesIO(png.content))
+    assert im.size == (320, 240) and im.mode == "1" and round(im.info["dpi"][0]) == 203
+    dl = client.get("/labels/Den-C.png?download=1")
+    assert 'filename="SpoolSwitch-Den-C.png"' in dl.headers["content-disposition"]
+    z = zipfile.ZipFile(io.BytesIO(client.get("/labels.zip").content))
+    assert len(z.namelist()) == 8 and "SpoolSwitch-Den-C.png" in z.namelist()
     assert client.get("/labels/Zed-1.png").status_code == 404
     sheet = client.get("/labels").text
-    assert sheet.count("<svg") == 8 and "PUBLIC_URL is not set" not in sheet
+    assert sheet.count('download="SpoolSwitch-') == 9 and "PUBLIC_URL is not set" not in sheet
     assert client.get("/").status_code == 200 and client.get("/s/Den-C").status_code == 200
     assert client.get("/static/jsQR.js").status_code == 200
     assert client.get("/health").json() == {"ok": True}

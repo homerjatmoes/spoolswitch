@@ -21,7 +21,7 @@ Stage 1 = watcher module + slot QR labels + scan-to-switch web page, against Spo
    reverse proxy runs on the Unraid host's own IP, turn on Settings > Docker > "Host access to custom networks",
    or the container and the host can't reach each other.
 5. Stop the old `spoolman-watcher` container (this app replaces it; running both just double-posts), then start the stack with a rebuild (`docker compose up -d --build`).
-6. Open `PUBLIC_URL/labels`, print the slot labels at 100% scale, stick one by each slot.
+6. Open `PUBLIC_URL/labels`. Each slot label is a 40 x 30 mm, 203 dpi PNG for a thermal printer (Phomemo/Labelife): tap one to download it, or use "Download all (ZIP)". In Labelife make a 40 x 30 mm label, insert the PNG as a picture, fill the label, print at 100%. Stick one by each slot.
 7. To update after a push to GitHub: `docker compose build --no-cache && docker compose up -d`.
 
 No login: keep it LAN-only or behind your proxy's auth.

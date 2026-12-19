@@ -175,11 +175,21 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
 
     @app.get("/labels", response_class=HTMLResponse)
     async def labels_sheet(request: Request):
-        items = [(u, loc, "SpoolSwitch") for _, _, u, loc in _items(request)]
+        items = [(p.slot_key(i), loc, p.name) for p, i, _, loc in _items(request)]
         return labels.sheet_html(items, warn_url=not settings.public_url)
 
+    @app.get("/labels.zip")
+    async def labels_zip(request: Request):
+        import io, zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for p, i, url, _ in _items(request):
+                z.writestr(f"SpoolSwitch-{p.slot_key(i)}.png", labels.label_thermal(url, p.alias, p.labels()[i]))
+        return Response(buf.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition": 'attachment; filename="SpoolSwitch-slot-labels.zip"'})
+
     @app.get("/labels/{key}.{ext}")
-    async def label_one(request: Request, key: str, ext: str):
+    async def label_one(request: Request, key: str, ext: str, download: bool = False):
         slot = state["slotmap"].resolve(key)
         if not slot or ext not in ("svg", "png"):
             raise HTTPException(404, "unknown slot or format")
@@ -188,7 +198,8 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         title = p.location(slot[1], settings.location_format)
         if ext == "svg":
             return Response(labels.label_svg(url, title, "SpoolSwitch"), media_type="image/svg+xml")
-        return Response(labels.label_png(url, title, "SpoolSwitch"), media_type="image/png")
+        headers = {"Content-Disposition": f'attachment; filename="SpoolSwitch-{p.slot_key(slot[1])}.png"'} if download else {}
+        return Response(labels.label_thermal(url, p.alias, p.labels()[slot[1]]), media_type="image/png", headers=headers)
 
     # ---- UI -----------------------------------------------------------------------
     @app.get("/favicon.ico")
