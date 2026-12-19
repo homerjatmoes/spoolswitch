@@ -1,3 +1,15 @@
+import re
+
+
+def _pages(pdf: bytes) -> int:
+    return len(re.findall(rb"/Type\s*/Page\b", pdf))
+
+
+def _mediabox(pdf: bytes):
+    m = re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)", pdf)
+    return tuple(round(float(v) / 72 * 25.4, 1) for v in m.groups())
+
+
 import pytest
 
 
@@ -103,7 +115,17 @@ def test_labels_and_pages(client):
     assert len(z.namelist()) == 8 and "SpoolSwitch-Den-C.png" in z.namelist()
     assert client.get("/labels/Zed-1.png").status_code == 404
     sheet = client.get("/labels").text
-    assert sheet.count('download="SpoolSwitch-') == 9 and "PUBLIC_URL is not set" not in sheet
+    assert sheet.count('download="SpoolSwitch-') == 8 * 3 + 2 + 2 and "PUBLIC_URL is not set" not in sheet
+    one = client.get("/labels/Den-C.pdf?download=1")
+    assert one.content[:5] == b"%PDF-" and 'filename="SpoolSwitch-Den-C.pdf"' in one.headers["content-disposition"]
+    assert _pages(one.content) == 1 and _mediabox(one.content) == (40.0, 30.0)
+    allp = client.get("/labels.pdf")
+    assert allp.headers["content-type"] == "application/pdf" and _pages(allp.content) == 8
+    den = client.get("/labels/printer/Den.pdf")
+    assert _pages(den.content) == 4 and "SpoolSwitch-Den-labels.pdf" in den.headers["content-disposition"]
+    assert client.get("/labels/printer/sparkx den.pdf").status_code == 200   # full name works too
+    assert client.get("/labels/printer/Nope.pdf").status_code == 404
+    assert 'href="/labels/printer/Den.pdf"' in sheet and 'href="/labels.pdf"' in sheet
     assert sheet.count('class="printer"') == 2 and "QIDI Q2" in sheet and "Spool<em>Switch</em>" in sheet
     assert client.get("/").status_code == 200 and client.get("/s/Den-C").status_code == 200
     assert client.get("/static/jsQR.js").status_code == 200

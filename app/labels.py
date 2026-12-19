@@ -103,7 +103,24 @@ def _fit(draw, text: str, max_w: int, start: int, min_px: int = 10):
     return _font(min_px)
 
 
-def label_thermal(url: str, printer: str, slot: str, width_mm: float = 40, height_mm: float = 30) -> bytes:
+def label_thermal(url: str, printer: str, slot: str) -> bytes:
+    """PNG at 203 dpi."""
+    buf = io.BytesIO()
+    thermal_image(url, printer, slot).save(buf, "PNG", dpi=(THERMAL_DPI, THERMAL_DPI))
+    return buf.getvalue()
+
+
+def labels_pdf(images: list[Image.Image], width_mm: float = 40, height_mm: float = 30) -> bytes:
+    """One label per page, page size exactly width x height mm (for Labelife bulk printing)."""
+    w, _ = images[0].size
+    res = w / (width_mm / 25.4)  # e.g. 320 px over 40 mm -> 203.2 dpi -> exact page size
+    buf = io.BytesIO()
+    images[0].save(buf, "PDF", resolution=res, save_all=True, append_images=images[1:],
+                   title="SpoolSwitch slot labels", author="SpoolSwitch")
+    return buf.getvalue()
+
+
+def thermal_image(url: str, printer: str, slot: str, width_mm: float = 40, height_mm: float = 30) -> Image.Image:
     """1-bit PNG at the printer's native 203 dpi: QR on the left, printer + slot on the right."""
     W, H = _mm(width_mm), _mm(height_mm)
     margin = _mm(1.5)
@@ -128,21 +145,24 @@ def label_thermal(url: str, printer: str, slot: str, width_mm: float = 40, heigh
     d.text((cx, _mm(3)), printer, font=f_name, fill=0, anchor="mt")
     d.text((cx, H // 2 + _mm(1)), slot, font=f_slot, fill=0, anchor="mm")
     d.text((cx, H - _mm(2.5)), "SpoolSwitch", font=f_small, fill=0, anchor="mb")
-    buf = io.BytesIO()
-    img.save(buf, "PNG", dpi=(THERMAL_DPI, THERMAL_DPI))
-    return buf.getvalue()
+    return img
 
 
-def sheet_html(groups: list[tuple[str, list[tuple[str, str]]]], warn_url: bool) -> str:
-    """groups: (printer name, [(slot key, caption)]). Each label downloads as a 40x30 mm PNG."""
+def sheet_html(groups: list[tuple[str, str, list[tuple[str, str]]]], warn_url: bool) -> str:
+    """groups: (printer name, printer key, [(slot key, caption)]). Labels download as 40x30 mm PNG or PDF."""
     sections = []
-    for name, items in groups:
+    for name, pkey, items in groups:
         cells = "".join(
-            f'<a class="lab" href="/labels/{escape(k)}.png?download=1" download="SpoolSwitch-{escape(k)}.png" '
-            f'title="Download {escape(c)}"><img src="/labels/{escape(k)}.png" alt="{escape(c)}">'
-            f'<small>{escape(c)}</small></a>' for k, c in items)
-        sections.append(f'<section class="printer"><header>{escape(name)}<span>{len(items)} slots</span></header>'
-                        f'<div class="grid">{cells}</div></section>')
+            f'<div class="lab"><a href="/labels/{escape(k)}.pdf?download=1" download="SpoolSwitch-{escape(k)}.pdf" '
+            f'title="Download {escape(c)} as PDF"><img src="/labels/{escape(k)}.png" alt="{escape(c)}"></a>'
+            f'<small>{escape(c)}</small><span class="dl">'
+            f'<a href="/labels/{escape(k)}.pdf?download=1" download="SpoolSwitch-{escape(k)}.pdf">PDF</a>'
+            f'<a href="/labels/{escape(k)}.png?download=1" download="SpoolSwitch-{escape(k)}.png">PNG</a></span></div>'
+            for k, c in items)
+        sections.append(
+            f'<section class="printer"><header><span class="n">{escape(name)}</span>'
+            f'<a class="sec" href="/labels/printer/{escape(pkey)}.pdf" download="SpoolSwitch-{escape(pkey)}-labels.pdf">'
+            f'PDF · {len(items)} labels</a></header><div class="grid">{cells}</div></section>')
     warn = ('<div class="warn">PUBLIC_URL is not set, so these QR codes point at the address '
             'you opened this page from. Set PUBLIC_URL to your HTTPS address before printing.</div>'
             if warn_url else "")
@@ -166,22 +186,27 @@ h1 a.back{{font-size:13px;font-weight:400}}
 h2{{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:18px 0 6px}}
 a{{color:var(--acc)}}
 .hint{{color:var(--dim);font-size:14px;margin:0 0 10px}}
-.pri{{display:inline-block;background:var(--acc);color:#0e1424;font-weight:600;padding:10px 14px;border-radius:10px;text-decoration:none;margin-bottom:6px}}
+.pri{{display:inline-block;background:var(--acc);color:#0e1424;font-weight:600;padding:10px 14px;border-radius:10px;text-decoration:none}}
 .warn{{background:#3a2024;border:1px solid var(--bad);border-radius:10px;padding:10px;font-size:14px;margin-bottom:10px}}
 .printer{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px}}
-.printer header{{display:flex;justify-content:space-between;font-weight:600;margin-bottom:8px}}
-.printer header span{{font-weight:400;font-size:12px;color:var(--dim)}}
+.printer header{{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:600;margin-bottom:8px}}
+.sec{{font-weight:500;font-size:13px;text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:6px 10px;white-space:nowrap}}
+.sec:hover{{border-color:var(--acc)}}
+.row{{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}}
+.alt{{display:inline-block;background:var(--card);border:1px solid var(--line);color:var(--fg);padding:10px 14px;border-radius:10px;text-decoration:none}}
+.dl{{display:flex;justify-content:center;gap:12px;margin-top:4px;font-size:13px}}.dl a{{text-decoration:none}}
 .grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}}
 .lab{{display:block;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center;color:var(--fg);text-decoration:none}}
-.lab:hover,.lab:focus{{border-color:var(--acc);outline:none}}
+.lab:hover,.lab:focus-within{{border-color:var(--acc)}}
 .lab img{{display:block;width:100%;aspect-ratio:4/3;background:#fff;border-radius:4px;image-rendering:pixelated}}
 .lab small{{display:block;margin-top:6px;font-size:13px;color:var(--dim)}}
 </style></head><body>
 <h1><a class="brand" href="/"><img src="/static/icons/icon-192.png" alt=""><span>Spool<em>Switch</em></span></a>
 <a class="back" href="/">← switch spools</a></h1>
 <h2>Slot labels</h2>
-<p class="hint">40 × 30 mm thermal labels at 203 dpi (Phomemo M200 and similar). Tap a label to download it.
-In Labelife, make a 40 × 30 mm label, insert the PNG as a picture, stretch it to fill, print at 100%.</p>
-{warn}<a class="pri" href="/labels.zip" download="SpoolSwitch-slot-labels.zip">Download all (ZIP)</a>
+<p class="hint">40 × 30 mm thermal labels at 203 dpi (Phomemo M200 and similar). Tap a label to download it as a PDF.
+PDFs have one 40 × 30 mm label per page: open them in Labelife to print one or many at once, at 100%.</p>
+{warn}<div class="row"><a class="pri" href="/labels.pdf" download="SpoolSwitch-slot-labels.pdf">All labels (PDF)</a>
+<a class="alt" href="/labels.zip" download="SpoolSwitch-slot-labels.zip">All labels (PNG ZIP)</a></div>
 {"".join(sections)}
 </body></html>"""

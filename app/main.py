@@ -175,9 +175,34 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
 
     @app.get("/labels", response_class=HTMLResponse)
     async def labels_sheet(request: Request):
-        groups = [(p.name, [(p.slot_key(i), f"{p.label} {p.labels()[i]}") for i in range(p.slots)])
+        groups = [(p.name, _pkey(p), [(p.slot_key(i), f"{p.label} {p.labels()[i]}") for i in range(p.slots)])
                   for p in settings.printers]
         return labels.sheet_html(groups, warn_url=not settings.public_url)
+
+    def _pkey(p) -> str:
+        return p.alias.replace(" ", "")
+
+    def _img(request: Request, p, i):
+        return labels.thermal_image(f"{_base(request)}/s/{p.slot_key(i)}", p.label, p.labels()[i])
+
+    def _pdf(data: bytes, filename: str, download: bool = True) -> Response:
+        disp = "attachment" if download else "inline"
+        return Response(data, media_type="application/pdf",
+                        headers={"Content-Disposition": f'{disp}; filename="{filename}"'})
+
+    @app.get("/labels.pdf")
+    async def labels_pdf_all(request: Request):
+        imgs = [_img(request, p, i) for p in settings.printers for i in range(p.slots)]
+        return _pdf(labels.labels_pdf(imgs), "SpoolSwitch-slot-labels.pdf")
+
+    @app.get("/labels/printer/{pkey}.pdf")
+    async def labels_pdf_printer(request: Request, pkey: str):
+        from .config import norm
+        p = next((x for x in settings.printers if norm(pkey) in {norm(n) for n in x.names()}), None)
+        if not p:
+            raise HTTPException(404, "unknown printer")
+        imgs = [_img(request, p, i) for i in range(p.slots)]
+        return _pdf(labels.labels_pdf(imgs), f"SpoolSwitch-{_pkey(p)}-labels.pdf")
 
     @app.get("/labels.zip")
     async def labels_zip(request: Request):
@@ -192,13 +217,15 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     @app.get("/labels/{key}.{ext}")
     async def label_one(request: Request, key: str, ext: str, download: bool = False):
         slot = state["slotmap"].resolve(key)
-        if not slot or ext not in ("svg", "png"):
+        if not slot or ext not in ("svg", "png", "pdf"):
             raise HTTPException(404, "unknown slot or format")
         p = state["slotmap"].printer(slot[0])
         url = f"{_base(request)}/s/{p.slot_key(slot[1])}"
         title = p.location(slot[1], settings.location_format)
         if ext == "svg":
             return Response(labels.label_svg(url, title, "SpoolSwitch"), media_type="image/svg+xml")
+        if ext == "pdf":
+            return _pdf(labels.labels_pdf([_img(request, p, slot[1])]), f"SpoolSwitch-{p.slot_key(slot[1])}.pdf", download)
         headers = {"Content-Disposition": f'attachment; filename="SpoolSwitch-{p.slot_key(slot[1])}.png"'} if download else {}
         return Response(labels.label_thermal(url, p.label, p.labels()[slot[1]]), media_type="image/png", headers=headers)
 
