@@ -1,0 +1,13 @@
+{
+  "name": "SpoolSwitch",
+  "short_name": "SpoolSwitch",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#121829",
+  "theme_color": "#1e2747",
+  "icons": [
+    {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}

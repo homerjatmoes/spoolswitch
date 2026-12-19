@@ -100,3 +100,6 @@ def test_labels_and_pages(client):
     assert client.get("/").status_code == 200 and client.get("/s/Den-C").status_code == 200
     assert client.get("/static/jsQR.js").status_code == 200
     assert client.get("/health").json() == {"ok": True}
+    assert client.get("/favicon.ico").status_code == 200
+    assert client.get("/static/manifest.webmanifest").json()["name"] == "SpoolSwitch"
+    assert 'rel="manifest"' in client.get("/").text

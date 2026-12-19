@@ -191,6 +191,10 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         return Response(labels.label_png(url, title, "SpoolSwitch"), media_type="image/png")
 
     # ---- UI -----------------------------------------------------------------------
+    @app.get("/favicon.ico")
+    async def favicon():
+        return FileResponse(STATIC / "icons" / "favicon.ico")
+
     @app.get("/")
     @app.get("/s/{key}")
     async def index(key: str = ""):

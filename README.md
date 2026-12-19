@@ -1,3 +1,5 @@
+<p align="center"><img src="app/static/icons/icon-192.png" width="96" alt="SpoolSwitch"></p>
+
 # SpoolSwitch - stage 1
 
 Scan a slot label, scan a spool, done. Spoolman's Location field is the source of truth for
@@ -25,6 +27,7 @@ Stage 1 = watcher module + slot QR labels + scan-to-switch web page, against Spo
 No login: keep it LAN-only or behind your proxy's auth.
 
 ## Using it
+- On a phone, use "Add to Home Screen" to get the SpoolSwitch icon and a full-screen app.
 - Scan the slot label (or tap the slot), then scan the spool (Spoolman QR `web+spoolman:s-<id>`, or its 3DFP label) or pick it from the list. Order doesn't matter; it applies as soon as both are known and offers Undo.
 - The spool currently in that slot goes to `PARK_LOCATION`. `previous` makes it take the incoming spool's old shelf spot.
 - A 3DFP label the app hasn't seen asks you to pick the spool once; the code is stored in Spoolman extra field `tdfp_code` and later scans resolve by themselves. (Stage 2's link wizard uses the same field.)

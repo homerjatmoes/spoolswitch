@@ -82,11 +82,12 @@ def sheet_html(items: list[tuple[str, str, str]], warn_url: bool) -> str:
             'you opened this page from. Set PUBLIC_URL to your HTTPS address before printing.</p>'
             if warn_url else "")
     return f"""<!doctype html><meta charset="utf-8"><title>SpoolSwitch slot labels</title>
+<link rel="icon" href="/static/icons/favicon.ico">
 <style>
 body{{font-family:sans-serif;margin:16px}} .warn{{background:#fee;border:1px solid #c33;padding:8px}}
 .g{{display:flex;flex-wrap:wrap;gap:6mm}} .c{{border:1px dashed #aaa;padding:2mm;line-height:0}}
 @media print{{.warn,.hint{{display:none}} body{{margin:0}}}}
 </style>
-<h1 class="hint">Slot labels</h1>
+<h1 class="hint" style="display:flex;align-items:center;gap:10px"><img src="/static/icons/icon-192.png" width="40" height="40" alt="">SpoolSwitch slot labels</h1>
 <p class="hint">Print at 100% scale, cut on the dashed lines, stick one next to each slot.</p>
 {warn}<div class="g">{cells}</div>"""
