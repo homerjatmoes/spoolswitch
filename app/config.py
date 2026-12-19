@@ -1,6 +1,7 @@
 """Settings (env vars) and printers (config.yaml)."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -77,11 +78,18 @@ def _bool(v: str | None, default: bool) -> bool:
     return v.strip().lower() in ("1", "true", "yes", "on")
 
 
+EXAMPLE = Path(__file__).parent / "config.yaml.example"
+
+
 def load_printers(path: Path) -> list[Printer]:
     if not path.exists():
-        raise FileNotFoundError(
-            f"{path} not found - copy config.yaml.example to {path} and edit it"
-        )
+        if not EXAMPLE.exists():
+            raise FileNotFoundError(f"{path} not found - copy config.yaml.example there and edit it")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(EXAMPLE.read_text())
+        logging.getLogger("spoolswitch").warning(
+            "%s was missing: wrote a starter copy with your four printers. "
+            "Check the printer IPs (which i7 is Den/Office) and restart.", path)
     raw = yaml.safe_load(path.read_text()) or {}
     out: list[Printer] = []
     for p in raw.get("printers", []):

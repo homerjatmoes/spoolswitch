@@ -14,7 +14,7 @@ Stage 1 = watcher module + slot QR labels + scan-to-switch web page, against Spo
    GitHub (`context: https://github.com/homerjatmoes/spoolswitch.git#main`), so nothing needs copying.
    If the repo is private, Docker needs a token: use
    `https://<user>:<token>@github.com/homerjatmoes/spoolswitch.git#main` (read-only fine-grained token).
-2. `mkdir -p /mnt/user/appdata/spoolswitch && cp config.yaml.example /mnt/user/appdata/spoolswitch/config.yaml` and edit it (printer IPs, aliases).
+2. On first start the app writes a starter `/mnt/user/appdata/spoolswitch/config.yaml` (from `app/config.yaml.example`) if none exists. Check the printer IPs and aliases in it, then restart the stack.
 3. Put `.env` (from `.env.example`) next to the stack's `compose.yaml` and set `PUBLIC_URL` to the HTTPS address you will give the reverse proxy.
 4. Add a reverse-proxy host for `PUBLIC_URL` -> `http://192.168.2.57:8099` (phone camera needs HTTPS).
    The container has its own LAN IP on Unraid's custom network (`br0` in `compose.yaml`). If Spoolman or the

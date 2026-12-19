@@ -100,3 +100,10 @@ async def test_watcher_edge_cases(watcher, world):
     # Spoolman down: no crash
     world.sm_down = True
     await watcher.tick()
+
+
+def test_missing_config_writes_starter(tmp_path):
+    from app.config import load_printers
+    p = tmp_path / "sub" / "config.yaml"
+    printers = load_printers(p)
+    assert p.exists() and [x.alias for x in printers] == ["Q2", "Plus5", "Den", "Office"]
