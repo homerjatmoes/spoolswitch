@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14171c">
+<title>SpoolSwitch</title>
+<style>
+:root{--bg:#14171c;--card:#1d2229;--line:#2c343e;--fg:#e8ecf1;--dim:#8b97a6;--acc:#4da3ff;--ok:#3ecf8e;--warn:#f5a524;--bad:#ff5d5d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.35 system-ui,sans-serif;padding:12px max(12px,env(safe-area-inset-right)) 90px}
+h1{font-size:18px;margin:4px 0 10px;display:flex;justify-content:space-between;align-items:center}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:18px 0 6px}
+button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#04121f;font-weight:600}
+button:disabled{opacity:.5}
+.row{display:flex;gap:8px;align-items:center}
+.pick{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.chip{background:var(--card);border:1px dashed var(--line);border-radius:10px;padding:10px;min-height:58px}
+.chip.set{border-style:solid;border-color:var(--acc)}
+.chip small{display:block;color:var(--dim);font-size:12px}
+.chip b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cam{display:none;margin:8px 0;position:relative;border-radius:12px;overflow:hidden;background:#000}
+#cam video{width:100%;display:block;max-height:46vh;object-fit:cover}
+#cam .frame{position:absolute;inset:18% 18%;border:2px solid rgba(255,255,255,.7);border-radius:12px;pointer-events:none}
+#camMsg{color:var(--dim);font-size:13px;margin:4px 0}
+.printer{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px}
+.printer header{display:flex;justify-content:space-between;font-weight:600;margin-bottom:6px}
+.printer header span{font-weight:400;font-size:12px;color:var(--dim)}
+.slots{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.slot{text-align:left;padding:8px;position:relative;min-height:62px}
+.slot.sel{outline:2px solid var(--acc)}
+.slot .sw{display:inline-block;width:12px;height:12px;border-radius:50%;border:1px solid #fff4;vertical-align:-1px;margin-right:5px}
+.slot small{display:block;color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slot .dot{position:absolute;right:8px;top:8px;width:9px;height:9px;border-radius:50%;background:var(--ok);box-shadow:0 0 6px var(--ok)}
+.slot.conf{border-color:var(--bad)}
+.note{font-size:12px;color:var(--warn);margin-top:6px}
+input[type=search]{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:6px}
+.spool{display:flex;gap:10px;align-items:center;width:100%;text-align:left;margin-bottom:6px;padding:8px 10px}
+.spool .sw{width:22px;height:22px;border-radius:50%;border:1px solid #fff4;flex:none}
+.spool .t{flex:1;min-width:0}.spool .t b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.spool small{color:var(--dim);font-size:12px}
+.hist{font-size:13px;color:var(--dim);border-bottom:1px solid var(--line);padding:6px 0;display:flex;gap:8px;justify-content:space-between}
+.hist.u{text-decoration:line-through;opacity:.6}
+#toast{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));background:#22303f;border:1px solid var(--acc);border-radius:12px;padding:12px;display:none;justify-content:space-between;gap:10px;align-items:center;z-index:5}
+#toast.err{border-color:var(--bad);background:#3a2024}
+a{color:var(--acc)}
+</style>
+</head>
+<body>
+<h1>SpoolSwitch <a href="/labels" style="font-size:13px;font-weight:400">slot labels</a></h1>
+
+<div class="pick">
+  <div class="chip" id="chipSlot"><small>1 · Slot</small><b>scan or tap below</b></div>
+  <div class="chip" id="chipSpool"><small>2 · Spool</small><b>scan or pick below</b></div>
+</div>
+<div class="row">
+  <button class="pri" id="scanBtn" style="flex:1">Scan with camera</button>
+  <button id="clearBtn">Clear</button>
+</div>
+<div id="cam"><video id="vid" playsinline muted></video><div class="frame"></div></div>
+<div id="camMsg"></div>
+<div class="row" style="margin-top:4px">
+  <input id="manual" type="search" placeholder="Type a code or location (e.g. Den C, 181)" style="margin:0">
+  <button id="manualGo">Go</button>
+</div>
+
+<h2>Printers</h2>
+<div id="printers">Loading…</div>
+
+<h2>Spools</h2>
+<div id="linkHint" class="note" style="display:none"></div>
+<input id="q" type="search" placeholder="Search spools (name, material, location, id)">
+<div id="spools"></div>
+
+<h2>History</h2>
+<div id="history"></div>
+
+<div id="toast"><span id="toastMsg"></span><span class="row"><button id="undoBtn">Undo</button><button id="toastX">✕</button></span></div>
+
+<script src="/static/jsQR.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const sel = {slot: null, spool: null, code: null};   // slot: {key,location}; spool: {id,label,...}; code: unlinked 3DFP code
+let state = null, spoolsCache = [], lastScan = {text: '', t: 0}, lastUndo = null, busy = false;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j && (j.error || j.detail)) || r.statusText);
+  return j;
+}
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const sw = c => `<span class="sw" style="background:${esc(c) || '#555'}"></span>`;
+
+function toast(msg, err, undoId) {
+  $('#toastMsg').textContent = msg; $('#toast').className = err ? 'err' : ''; $('#toast').style.display = 'flex';
+  lastUndo = undoId || null; $('#undoBtn').style.display = undoId ? '' : 'none';
+  clearTimeout(toast.t); toast.t = setTimeout(() => $('#toast').style.display = 'none', err ? 8000 : 12000);
+}
+$('#toastX').onclick = () => $('#toast').style.display = 'none';
+$('#undoBtn').onclick = async () => {
+  if (!lastUndo) return;
+  try { const r = await api('/api/undo', {history_id: lastUndo}); toast(r.summary); await refresh(); } catch (e) { toast(e.message, true); }
+};
+
+function renderChips() {
+  $('#chipSlot').className = 'chip' + (sel.slot ? ' set' : '');
+  $('#chipSlot').innerHTML = `<small>1 · Slot</small><b>${sel.slot ? esc(sel.slot.location) : 'scan or tap below'}</b>`;
+  $('#chipSpool').className = 'chip' + (sel.spool ? ' set' : '');
+  $('#chipSpool').innerHTML = `<small>2 · Spool</small><b>${sel.spool ? esc('#' + sel.spool.id + ' ' + sel.spool.label) : 'scan or pick below'}</b>`;
+  const hint = $('#linkHint');
+  if (sel.code) { hint.style.display = ''; hint.textContent = `Scanned 3DFP label ${sel.code} isn't linked to a Spoolman spool yet. Pick its spool below; it will be remembered.`; }
+  else hint.style.display = 'none';
+  renderSlots(); renderSpools();
+}
+
+function renderSlots() {
+  if (!state) return;
+  $('#printers').innerHTML = state.printers.map(p => {
+    const st = p.status;
+    const stat = !st.reachable ? 'offline' : (!st.spoolman_connected ? 'Spoolman not connected' : 'ok');
+    return `<div class="printer"><header>${esc(p.name)}<span>${esc(stat)}</span></header><div class="slots">` +
+      p.slots.map(s => {
+        const sp = s.spool;
+        return `<button class="slot ${sel.slot && sel.slot.key === s.key ? 'sel' : ''} ${s.conflict ? 'conf' : ''}" data-key="${esc(s.key)}" data-loc="${esc(s.location)}">
+          ${s.active ? '<i class="dot" title="feeding now"></i>' : ''}
+          <b>${esc(s.label)}</b> ${sp ? sw(sp.color) + esc(sp.label) : '<small>empty</small>'}
+          <small>${s.conflict ? 'conflict: spools ' + s.conflict.join(', ') : (sp ? '#' + sp.id + (sp.remaining != null ? ' · ' + sp.remaining + ' g' : '') : '')}</small></button>`;
+      }).join('') + `</div>${st.note ? `<div class="note">${esc(st.note)}</div>` : ''}</div>`;
+  }).join('');
+  document.querySelectorAll('.slot').forEach(b => b.onclick = () => setSlot({key: b.dataset.key, location: b.dataset.loc}));
+}
+
+function renderSpools() {
+  $('#spools').innerHTML = spoolsCache.map(s =>
+    `<button class="spool" data-id="${s.id}">${sw(s.color)}<span class="t"><b>${esc(s.label)}</b><small>#${s.id}${s.remaining != null ? ' · ' + s.remaining + ' g' : ''}${s.location ? ' · ' + esc(s.location) : ''}</small></span></button>`).join('')
+    || '<small>No spools match.</small>';
+  document.querySelectorAll('.spool').forEach(b => b.onclick = () => {
+    const s = spoolsCache.find(x => x.id == b.dataset.id); setSpool(s);
+  });
+}
+
+async function loadSpools() { spoolsCache = await api('/api/spools?q=' + encodeURIComponent($('#q').value)); renderSpools(); }
+async function refresh() { state = await api('/api/state'); await loadSpools(); await loadHistory(); renderChips(); }
+
+async function loadHistory() {
+  const h = await api('/api/history');
+  $('#history').innerHTML = h.slice(0, 8).map(e => `<div class="hist ${e.undone ? 'u' : ''}"><span>${esc(e.summary)}</span><span>${new Date(e.ts * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span></div>`).join('') || '<small>Nothing yet.</small>';
+}
+
+function setSlot(s) { sel.slot = s; renderChips(); maybeGo(); }
+function setSpool(s) { sel.spool = s; renderChips(); maybeGo(); }
+
+async function maybeGo() {
+  if (!sel.slot || !sel.spool || busy) return;
+  busy = true;
+  try {
+    const r = await api('/api/switch', {slot: sel.slot.key, spool_id: sel.spool.id, link_code: sel.code});
+    toast(r.summary, false, r.history_id);
+    if (navigator.vibrate) navigator.vibrate(60);
+    sel.slot = sel.spool = sel.code = null;
+    await refresh();
+  } catch (e) { toast(e.message, true); } finally { busy = false; }
+}
+
+async function handleText(text) {
+  text = text.trim(); if (!text) return;
+  const now = Date.now();
+  if (text === lastScan.text && now - lastScan.t < 2500) return;   // same code still in view
+  lastScan = {text, t: now};
+  try {
+    const r = await api('/api/resolve', {text});
+    if (r.kind === 'slot') { if (navigator.vibrate) navigator.vibrate(30); setSlot({key: r.key, location: state.printers.find(p => p.name === r.printer).slots[r.index].location}); }
+    else if (r.kind === 'spool') { if (navigator.vibrate) navigator.vibrate(30); sel.code = null; setSpool(r.spool); }
+    else if (r.kind === 'tdfp') { sel.code = r.code; sel.spool = null; renderChips(); toast('3DFP label ' + r.code + ' is new here: pick its spool from the list', true); document.querySelector('#q').scrollIntoView({behavior: 'smooth'}); }
+    else toast(r.error || ('Not recognized: ' + text.slice(0, 60)), true);
+  } catch (e) { toast(e.message, true); }
+}
+
+$('#manualGo').onclick = () => { handleText($('#manual').value); $('#manual').value = ''; };
+$('#manual').onkeydown = e => { if (e.key === 'Enter') $('#manualGo').click(); };
+$('#clearBtn').onclick = () => { sel.slot = sel.spool = sel.code = null; renderChips(); };
+let qt; $('#q').oninput = () => { clearTimeout(qt); qt = setTimeout(loadSpools, 200); };
+
+// ---- camera scanning ----------------------------------------------------------------
+let stream = null, detector = null, raf = 0;
+async function startCam() {
+  if (!window.isSecureContext) { $('#camMsg').textContent = 'Camera needs HTTPS. Open this page through your HTTPS address (PUBLIC_URL), or use the lists below.'; return; }
+  if (!navigator.mediaDevices?.getUserMedia) { $('#camMsg').textContent = 'This browser has no camera access.'; return; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}}, audio: false});
+  } catch (e) { $('#camMsg').textContent = 'Camera blocked: ' + e.message; return; }
+  const v = $('#vid'); v.srcObject = stream; await v.play();
+  $('#cam').style.display = 'block'; $('#scanBtn').textContent = 'Stop camera'; $('#camMsg').textContent = 'Point at a slot label, then a spool label.';
+  if ('BarcodeDetector' in window) { try { detector = new BarcodeDetector({formats: ['qr_code']}); } catch (e) { detector = null; } }
+  const cv = document.createElement('canvas'), ctx = cv.getContext('2d', {willReadFrequently: true});
+  let tick = 0;
+  const loop = async () => {
+    if (!stream) return;
+    if (v.readyState >= 2 && (++tick % 3 === 0)) {
+      try {
+        if (detector) { const codes = await detector.detect(v); if (codes.length) handleText(codes[0].rawValue); }
+        else {
+          const w = v.videoWidth, h = v.videoHeight, sc = Math.min(1, 640 / w);
+          cv.width = w * sc; cv.height = h * sc; ctx.drawImage(v, 0, 0, cv.width, cv.height);
+          const img = ctx.getImageData(0, 0, cv.width, cv.height), c = jsQR(img.data, img.width, img.height, {inversionAttempts: 'dontInvert'});
+          if (c) handleText(c.data);
+        }
+      } catch (e) {}
+    }
+    raf = requestAnimationFrame(loop);
+  };
+  loop();
+}
+function stopCam() {
+  cancelAnimationFrame(raf); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null;
+  $('#cam').style.display = 'none'; $('#scanBtn').textContent = 'Scan with camera'; $('#camMsg').textContent = '';
+}
+$('#scanBtn').onclick = () => stream ? stopCam() : startCam();
+
+// ---- boot ----------------------------------------------------------------------------
+(async () => {
+  try { await refresh(); } catch (e) { $('#printers').textContent = 'Could not load: ' + e.message; return; }
+  const m = location.pathname.match(/^\/s\/(.+)$/);   // opened from a slot QR with the stock camera app
+  if (m) { await handleText(decodeURIComponent(m[1])); history.replaceState(null, '', '/'); }
+  setInterval(() => { if (!document.hidden && !busy) refresh().catch(() => {}); }, 15000);
+})();
+</script>
+</body>
+</html>

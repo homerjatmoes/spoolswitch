@@ -1,0 +1,102 @@
+import pytest
+
+
+def loc(world, i):
+    return world.spools[i]["location"]
+
+
+def test_state_and_spool_list(client):
+    st = client.get("/api/state").json()
+    q2 = st["printers"][0]
+    assert [s["label"] for s in q2["slots"]] == ["1", "2", "3", "4"]
+    assert q2["slots"][0]["spool"]["id"] == 1 and q2["slots"][2]["spool"] is None
+    den = st["printers"][1]
+    assert [s["label"] for s in den["slots"]] == ["A", "B", "C", "D"] and den["slots"][2]["spool"]["id"] == 4
+    spools = client.get("/api/spools").json()
+    assert {s["id"] for s in spools} == {1, 2, 3, 4, 5}           # archived hidden
+    assert spools[0]["in_slot"] is False                           # unslotted first
+    assert [s["id"] for s in client.get("/api/spools?q=red").json()] == [3]
+
+
+def test_switch_displaces_and_undo(client, world):
+    r = client.post("/api/switch", json={"slot": "Q2-1", "spool_id": 3}).json()
+    assert r["ok"] and loc(world, 3) == "Q2 1" and loc(world, 1) == "Shelf"
+    assert len(r["changes"]) == 2
+    u = client.post("/api/undo", json={"history_id": r["history_id"]}).json()
+    assert u["ok"] and loc(world, 3) == "Shelf" and loc(world, 1) == "Q2 1"
+    assert client.post("/api/undo", json={"history_id": r["history_id"]}).status_code == 409
+    hist = client.get("/api/history").json()
+    assert hist[0]["undone"] is True
+
+
+def test_switch_into_empty_slot_and_noop(client, world):
+    r = client.post("/api/switch", json={"slot": "Q2 3", "spool_id": 5}).json()
+    assert loc(world, 5) == "Q2 3" and len(r["changes"]) == 1
+    again = client.post("/api/switch", json={"slot": "Q2 3", "spool_id": 5}).json()
+    assert again["noop"] is True
+
+
+def test_move_between_slots_frees_old_slot(client, world):
+    client.post("/api/switch", json={"slot": "Den-A", "spool_id": 1})
+    assert loc(world, 1) == "Den A"
+    st = client.get("/api/state").json()
+    assert st["printers"][0]["slots"][0]["spool"] is None
+
+
+def test_undo_refuses_to_clobber_later_moves(client, world):
+    r = client.post("/api/switch", json={"slot": "Q2 3", "spool_id": 5}).json()
+    world.spools[5]["location"] = "Drawer 9"
+    u = client.post("/api/undo", json={"history_id": r["history_id"]}).json()
+    assert u["skipped"] == [5] and loc(world, 5) == "Drawer 9"
+
+
+def test_unload(client, world):
+    r = client.post("/api/unload", json={"slot": "Den C"}).json()
+    assert loc(world, 4) == "Shelf" and r["ok"]
+    assert client.post("/api/unload", json={"slot": "Den C"}).json()["noop"] is True
+
+
+def test_park_previous(client, world, settings):
+    settings.park_location = "previous"
+    client.post("/api/switch", json={"slot": "Q2 1", "spool_id": 5})   # 5 came from "Drawer 2"
+    assert loc(world, 1) == "Drawer 2"                                   # swap places
+    client.post("/api/switch", json={"slot": "Q2 2", "spool_id": 3})   # 3 came from "Shelf"
+    assert loc(world, 2) == "Shelf"
+
+
+def test_errors(client, world):
+    assert client.post("/api/switch", json={"slot": "Nope 9", "spool_id": 1}).status_code == 404
+    assert client.post("/api/switch", json={"slot": "Q2 1", "spool_id": 999}).status_code == 404
+    assert client.post("/api/switch", json={"slot": "Q2 1", "spool_id": 6}).status_code == 404  # archived
+    world.sm_down = True
+    r = client.post("/api/switch", json={"slot": "Q2 1", "spool_id": 3})
+    assert r.status_code == 502 and "unreachable" in r.json()["error"]
+
+
+def test_resolve_and_3dfp_linking(client, world):
+    r = client.post("/api/resolve", json={"text": "web+spoolman:s-3"}).json()
+    assert r["kind"] == "spool" and r["spool"]["label"].startswith("eSun")
+    r = client.post("/api/resolve", json={"text": "https://3dfilamentprofiles.com/my/spool/ABC123"}).json()
+    assert r["kind"] == "tdfp" and r["linked"] is False
+    # switch with link_code stores the link, then the label resolves by itself
+    client.post("/api/switch", json={"slot": "Q2 3", "spool_id": 5, "link_code": "ABC123"})
+    assert world.spools[5]["extra"]["tdfp_code"] == '"ABC123"' and "tdfp_code" in world.fields
+    r = client.post("/api/resolve", json={"text": "https://3dfilamentprofiles.com/my/spool/abc123"}).json()
+    assert r["kind"] == "spool" and r["spool_id"] == 5 and r["via"] == "3dfp"
+    assert client.post("/api/resolve", json={"text": "web+spoolman:s-999"}).json()["kind"] == "unknown"
+    # second link on an existing field (409) must still work
+    client.post("/api/switch", json={"slot": "Q2 4", "spool_id": 3, "link_code": "ZZZ999"})
+    assert world.spools[3]["extra"]["tdfp_code"] == '"ZZZ999"'
+
+
+def test_labels_and_pages(client):
+    svg = client.get("/labels/Den-C.svg")
+    assert svg.status_code == 200 and svg.text.startswith("<svg") and "Den C" in svg.text
+    png = client.get("/labels/Q2-1.png")
+    assert png.status_code == 200 and png.content[:4] == b"\x89PNG"
+    assert client.get("/labels/Zed-1.png").status_code == 404
+    sheet = client.get("/labels").text
+    assert sheet.count("<svg") == 8 and "PUBLIC_URL is not set" not in sheet
+    assert client.get("/").status_code == 200 and client.get("/s/Den-C").status_code == 200
+    assert client.get("/static/jsQR.js").status_code == 200
+    assert client.get("/health").json() == {"ok": True}

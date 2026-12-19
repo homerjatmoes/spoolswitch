@@ -1,0 +1,211 @@
+"""SpoolSwitch web app (stage 1): scan-to-switch against Spoolman + active-spool watcher."""
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import labels
+from .config import Settings, load_settings
+from .slots import SlotMap, build_assignments, parse_scan
+from .spoolman import Spoolman, extra_value, summarize
+from .switch import History, SwitchError, Switcher
+from .watcher import Watcher
+
+STATIC = Path(__file__).parent / "static"
+log = logging.getLogger("spoolswitch")
+
+
+class SwitchReq(BaseModel):
+    slot: str
+    spool_id: int
+    link_code: str | None = None
+
+
+class SlotReq(BaseModel):
+    slot: str
+
+
+class ScanReq(BaseModel):
+    text: str
+
+
+class UndoReq(BaseModel):
+    history_id: int
+
+
+def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None = None) -> FastAPI:
+    settings = settings or load_settings()
+    logging.basicConfig(level=settings.log_level.upper(), format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per poll otherwise
+    state: dict = {}
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        client = http or httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=3.0))
+        slotmap = SlotMap(settings.printers)
+        sm = Spoolman(client, settings.spoolman_url)
+        watcher = Watcher(settings.printers, slotmap, sm, client, settings.poll_seconds)
+        state.update(client=client, slotmap=slotmap, sm=sm, watcher=watcher,
+                     switcher=Switcher(settings, slotmap, sm, watcher, History(settings.data_dir / "spoolswitch.db")))
+        task = asyncio.create_task(watcher.run()) if settings.watcher_enabled else None
+        try:
+            yield
+        finally:
+            if task:
+                task.cancel()
+            if http is None:
+                await client.aclose()
+
+    app = FastAPI(title="SpoolSwitch", lifespan=lifespan)
+
+    @app.exception_handler(SwitchError)
+    async def _switch_err(_: Request, exc: SwitchError):
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
+
+    async def _spools() -> list[dict]:
+        try:
+            return await state["sm"].spools()
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman unreachable: {exc}")
+
+    # ---- API ----------------------------------------------------------------------
+    @app.get("/health")
+    async def health():
+        return {"ok": True}
+
+    @app.get("/api/state")
+    async def api_state():
+        spools = await _spools()
+        slotmap: SlotMap = state["slotmap"]
+        asg = build_assignments(spools, slotmap)
+        by_id = {s["id"]: s for s in spools}
+        printers = []
+        for p in settings.printers:
+            st = state["watcher"].status[p.name]
+            slots = []
+            for i, label in enumerate(p.labels()):
+                slot = (p.name, i)
+                sid = asg.mapping.get(slot)
+                slots.append({
+                    "index": i, "label": label, "key": p.slot_key(i),
+                    "location": p.location(i, settings.location_format),
+                    "active": st.active_index == i,
+                    "spool": summarize(by_id[sid]) if sid in by_id else None,
+                    "source": asg.source.get(slot),
+                    "conflict": asg.conflicts.get(slot),
+                })
+            printers.append({
+                "name": p.name, "alias": p.alias, "type": p.type, "slots": slots,
+                "status": {"reachable": st.reachable, "spoolman_connected": st.spoolman_connected,
+                           "note": st.note, "spool_id": st.spool_id},
+            })
+        return {"printers": printers, "park_location": settings.park_location,
+                "secure_hint": bool(settings.public_url)}
+
+    @app.get("/api/spools")
+    async def api_spools(q: str = ""):
+        spools = await _spools()
+        slotmap: SlotMap = state["slotmap"]
+        needle = q.strip().lower()
+        out = []
+        for s in spools:
+            item = summarize(s)
+            item["in_slot"] = slotmap.resolve(s.get("location")) is not None
+            item["code"] = extra_value(s, settings.link_field)
+            hay = f"{item['label']} {item['location']} {s['id']} {item['code'] or ''}".lower()
+            if not needle or needle in hay:
+                out.append(item)
+        out.sort(key=lambda i: (i["in_slot"], i["label"].lower()))
+        return out
+
+    @app.post("/api/resolve")
+    async def api_resolve(req: ScanReq):
+        res = parse_scan(req.text, state["slotmap"])
+        if res["kind"] == "tdfp":
+            code = res["code"].lower()
+            spools = await _spools()
+            hit = next((s for s in spools
+                        if (extra_value(s, settings.link_field) or "").lower() == code), None)
+            if hit:
+                res = {"kind": "spool", "spool_id": hit["id"], "via": "3dfp", "code": res["code"]}
+            else:
+                res["linked"] = False
+        if res["kind"] == "spool":
+            spools = await _spools()
+            hit = next((s for s in spools if s["id"] == res["spool_id"]), None)
+            if not hit:
+                res = {"kind": "unknown", "error": f"spool {res['spool_id']} not found (archived?)"}
+            else:
+                res["spool"] = summarize(hit)
+        return res
+
+    @app.post("/api/switch")
+    async def api_switch(req: SwitchReq):
+        return await state["switcher"].switch(req.slot, req.spool_id, req.link_code)
+
+    @app.post("/api/unload")
+    async def api_unload(req: SlotReq):
+        return await state["switcher"].unload(req.slot)
+
+    @app.post("/api/undo")
+    async def api_undo(req: UndoReq):
+        return await state["switcher"].undo(req.history_id)
+
+    @app.get("/api/history")
+    async def api_history():
+        return state["switcher"].history.recent(20)
+
+    # ---- Labels -------------------------------------------------------------------
+    def _base(request: Request) -> str:
+        return settings.public_url or str(request.base_url).rstrip("/")
+
+    def _items(request: Request):
+        base = _base(request)
+        for p in settings.printers:
+            for i in range(p.slots):
+                yield p, i, f"{base}/s/{p.slot_key(i)}", p.location(i, settings.location_format)
+
+    @app.get("/labels", response_class=HTMLResponse)
+    async def labels_sheet(request: Request):
+        items = [(u, loc, "SpoolSwitch") for _, _, u, loc in _items(request)]
+        return labels.sheet_html(items, warn_url=not settings.public_url)
+
+    @app.get("/labels/{key}.{ext}")
+    async def label_one(request: Request, key: str, ext: str):
+        slot = state["slotmap"].resolve(key)
+        if not slot or ext not in ("svg", "png"):
+            raise HTTPException(404, "unknown slot or format")
+        p = state["slotmap"].printer(slot[0])
+        url = f"{_base(request)}/s/{p.slot_key(slot[1])}"
+        title = p.location(slot[1], settings.location_format)
+        if ext == "svg":
+            return Response(labels.label_svg(url, title, "SpoolSwitch"), media_type="image/svg+xml")
+        return Response(labels.label_png(url, title, "SpoolSwitch"), media_type="image/png")
+
+    # ---- UI -----------------------------------------------------------------------
+    @app.get("/")
+    @app.get("/s/{key}")
+    async def index(key: str = ""):
+        return FileResponse(STATIC / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    return app
+
+
+def run() -> None:  # pragma: no cover
+    import uvicorn
+
+    s = load_settings()
+    uvicorn.run(create_app(s), host="0.0.0.0", port=s.web_port, log_level=s.log_level)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    run()

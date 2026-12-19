@@ -1,0 +1,27 @@
+# Copy to /mnt/user/appdata/spoolswitch/config.yaml
+printers:
+  - name: QIDI Q2
+    alias: Q2            # used in Location text ("Q2 1") and QR labels
+    host: 192.168.2.170
+    type: qidi           # 1-4 = slot0-3 of the QIDI Box
+    slots: 4
+  - name: QIDI Plus 5
+    alias: Plus5
+    host: 192.168.2.157
+    type: qidi
+    slots: 4
+  # CHECK: which i7 is Den and which is Office. .138 and .165 are placeholders in this order.
+  - name: SPARKX i7 Den
+    alias: Den
+    host: 192.168.2.138
+    type: creality       # A-D = CFS Lite slots
+    slots: 4
+  - name: SPARKX i7 Office
+    alias: Office
+    host: 192.168.2.165
+    type: creality
+    slots: 4
+    # Optional: extra names matched in Locations, and a fallback table for slots
+    # no spool claims by Location (slot label -> Spoolman spool id).
+    # aliases: [i7-2]
+    # slots_fallback: {A: 12, B: 13}

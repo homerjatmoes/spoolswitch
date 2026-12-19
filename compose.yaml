@@ -1,0 +1,19 @@
+services:
+  spoolswitch:
+    build:
+      context: https://github.com/homerjatmoes/spoolswitch.git#main   # Docker pulls and builds from GitHub
+    image: spoolswitch:latest
+    container_name: spoolswitch
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+    volumes:
+      - /mnt/user/appdata/spoolswitch:/data   # config.yaml, spoolswitch.db (history)
+    networks:
+      br0:
+        ipv4_address: 192.168.2.57            # own LAN address; web UI at http://192.168.2.57:8099
+
+networks:
+  br0:
+    external: true   # Unraid's custom network. Use "eth0" if it's named that in Settings > Docker.

@@ -1,0 +1,41 @@
+# SpoolSwitch - stage 1
+
+Scan a slot label, scan a spool, done. Spoolman's Location field is the source of truth for
+"which spool is in which slot"; the watcher module posts the active slot's spool to each
+printer's Moonraker so native Spoolman usage tracking charges the right spool.
+
+Stage 1 = watcher module + slot QR labels + scan-to-switch web page, against Spoolman only.
+(3DFP API sync is stage 2; automatic assignment from box data and NFC readers is stage 3.)
+
+## Deploy (Unraid, Compose Manager Plus)
+1. In Compose Manager Plus, add a stack and paste `compose.yaml` from this repo. It builds straight from
+   GitHub (`context: https://github.com/homerjatmoes/spoolswitch.git#main`), so nothing needs copying.
+   If the repo is private, Docker needs a token: use
+   `https://<user>:<token>@github.com/homerjatmoes/spoolswitch.git#main` (read-only fine-grained token).
+2. `mkdir -p /mnt/user/appdata/spoolswitch && cp config.yaml.example /mnt/user/appdata/spoolswitch/config.yaml` and edit it (printer IPs, aliases).
+3. Put `.env` (from `.env.example`) next to the stack's `compose.yaml` and set `PUBLIC_URL` to the HTTPS address you will give the reverse proxy.
+4. Add a reverse-proxy host for `PUBLIC_URL` -> `http://192.168.2.57:8099` (phone camera needs HTTPS).
+   The container has its own LAN IP on Unraid's custom network (`br0` in `compose.yaml`). If Spoolman or the
+   reverse proxy runs on the Unraid host's own IP, turn on Settings > Docker > "Host access to custom networks",
+   or the container and the host can't reach each other.
+5. Stop the old `spoolman-watcher` container (this app replaces it; running both just double-posts), then start the stack with a rebuild (`docker compose up -d --build`).
+6. Open `PUBLIC_URL/labels`, print the slot labels at 100% scale, stick one by each slot.
+7. To update after a push to GitHub: `docker compose build --no-cache && docker compose up -d`.
+
+No login: keep it LAN-only or behind your proxy's auth.
+
+## Using it
+- Scan the slot label (or tap the slot), then scan the spool (Spoolman QR `web+spoolman:s-<id>`, or its 3DFP label) or pick it from the list. Order doesn't matter; it applies as soon as both are known and offers Undo.
+- The spool currently in that slot goes to `PARK_LOCATION`. `previous` makes it take the incoming spool's old shelf spot.
+- A 3DFP label the app hasn't seen asks you to pick the spool once; the code is stored in Spoolman extra field `tdfp_code` and later scans resolve by themselves. (Stage 2's link wizard uses the same field.)
+- Slot QR codes open `PUBLIC_URL/s/<printer>-<slot>`, so the phone's stock camera app also works: it opens the page with the slot preselected.
+
+## Watcher rules (same as active_spool_watcher v2)
+- Location `<alias or name> <slot>` (case/space/hyphen-insensitive; 1-4 QIDI, A-D or 1-4 Creality) maps a spool to a slot. Two spools claiming one slot: neither is used, warned once.
+- Posts to `POST /server/spoolman/spool_id` only when the active slot or its spool changes, so a manual change in Fluidd isn't overridden each poll.
+- Skips printers whose Moonraker Spoolman isn't connected; unmapped/no active slot leaves the current spool alone; transient failures retry quietly.
+- `slots_fallback` in `config.yaml` covers slots no spool claims by Location.
+
+## Dev
+`pip install -r requirements-dev.txt && pytest` (fake Spoolman + Moonraker, no network).
+`CONFIG_FILE=./config.yaml DATA_DIR=./data python -m app.main`
