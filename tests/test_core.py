@@ -107,3 +107,5 @@ def test_missing_config_writes_starter(tmp_path):
     p = tmp_path / "sub" / "config.yaml"
     printers = load_printers(p)
     assert p.exists() and [x.alias for x in printers] == ["Q2", "Plus5", "Den", "Office"]
+    assert [x.label for x in printers] == ["Q2", "Plus5", "i7 Den", "i7 Office"]
+    assert printers[2].name == "Creality SPARKX i7 - Den" and printers[2].location(2, "{printer} {slot}") == "Den C"

@@ -104,6 +104,7 @@ def test_labels_and_pages(client):
     assert client.get("/labels/Zed-1.png").status_code == 404
     sheet = client.get("/labels").text
     assert sheet.count('download="SpoolSwitch-') == 9 and "PUBLIC_URL is not set" not in sheet
+    assert sheet.count('class="printer"') == 2 and "QIDI Q2" in sheet and "Spool<em>Switch</em>" in sheet
     assert client.get("/").status_code == 200 and client.get("/s/Den-C").status_code == 200
     assert client.get("/static/jsQR.js").status_code == 200
     assert client.get("/health").json() == {"ok": True}

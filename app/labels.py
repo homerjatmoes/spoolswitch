@@ -133,32 +133,55 @@ def label_thermal(url: str, printer: str, slot: str, width_mm: float = 40, heigh
     return buf.getvalue()
 
 
-def sheet_html(items: list[tuple[str, str, str]], warn_url: bool) -> str:
-    """items: (slot key, title, printer name). Each label is a 40x30 mm PNG that downloads on click."""
-    cells = "".join(
-        f'<a class="c" href="/labels/{escape(k)}.png?download=1" download="SpoolSwitch-{escape(k)}.png" '
-        f'title="Download {escape(t)} for Labelife"><img src="/labels/{escape(k)}.png" alt="{escape(t)}">'
-        f'<span>{escape(t)}</span></a>' for k, t, _ in items)
-    warn = ('<p class="warn">PUBLIC_URL is not set, so these QR codes point at the address '
-            'you opened this page from. Set PUBLIC_URL to your HTTPS address before printing.</p>'
+def sheet_html(groups: list[tuple[str, list[tuple[str, str]]]], warn_url: bool) -> str:
+    """groups: (printer name, [(slot key, caption)]). Each label downloads as a 40x30 mm PNG."""
+    sections = []
+    for name, items in groups:
+        cells = "".join(
+            f'<a class="lab" href="/labels/{escape(k)}.png?download=1" download="SpoolSwitch-{escape(k)}.png" '
+            f'title="Download {escape(c)}"><img src="/labels/{escape(k)}.png" alt="{escape(c)}">'
+            f'<small>{escape(c)}</small></a>' for k, c in items)
+        sections.append(f'<section class="printer"><header>{escape(name)}<span>{len(items)} slots</span></header>'
+                        f'<div class="grid">{cells}</div></section>')
+    warn = ('<div class="warn">PUBLIC_URL is not set, so these QR codes point at the address '
+            'you opened this page from. Set PUBLIC_URL to your HTTPS address before printing.</div>'
             if warn_url else "")
-    return f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SpoolSwitch slot labels</title>
-<link rel="icon" href="/static/icons/favicon.ico">
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e2747">
+<title>SpoolSwitch · Slot labels</title>
+<link rel="icon" href="/static/icons/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
 <style>
-body{{font-family:system-ui,sans-serif;margin:16px;background:#121829;color:#eef1f8}}
-h1{{display:flex;align-items:center;gap:10px;font-size:20px}} a{{color:#2dd4bf}}
-.warn{{background:#3a2024;border:1px solid #ff5d5d;padding:8px;border-radius:8px}}
-.hint{{color:#93a0bf;max-width:46em}}
-.g{{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px;margin-top:12px}}
-.c{{background:#1c2440;border:1px solid #2d3961;border-radius:10px;padding:10px;text-align:center;text-decoration:none;color:#eef1f8}}
-.c:hover{{border-color:#2dd4bf}}
-.c img{{width:100%;aspect-ratio:4/3;background:#fff;border-radius:4px;image-rendering:pixelated;display:block}}
-.c span{{display:block;margin-top:6px;font-size:14px}}
-.btn{{display:inline-block;background:#2dd4bf;color:#0e1424;font-weight:600;padding:10px 14px;border-radius:10px;text-decoration:none}}
-</style>
-<h1><img src="/static/icons/icon-192.png" width="40" height="40" alt="">Slot labels</h1>
-<p class="hint">40 × 30 mm thermal labels at 203 dpi (Phomemo M200 and similar). Tap a label to download it,
-then in Labelife create a 40 × 30 mm label, insert it as a picture and fill the label. Print at 100%.</p>
-{warn}<p><a class="btn" href="/labels.zip" download="SpoolSwitch-slot-labels.zip">Download all (ZIP)</a></p>
-<div class="g">{cells}</div>"""
+:root{{--bg:#121829;--card:#1c2440;--line:#2d3961;--fg:#eef1f8;--dim:#93a0bf;--acc:#2dd4bf;--hot:#ff7f3f;--bad:#ff5d5d}}
+*{{box-sizing:border-box}}
+body{{margin:0;background:linear-gradient(160deg,#212d4f,#121829 340px) no-repeat,var(--bg);color:var(--fg);
+ font:16px/1.35 system-ui,sans-serif;padding:12px max(12px,env(safe-area-inset-right)) 40px;max-width:980px;margin-inline:auto}}
+h1{{font-size:20px;margin:4px 0 12px;display:flex;justify-content:space-between;align-items:center}}
+.brand{{display:flex;align-items:center;gap:10px;color:inherit;text-decoration:none}}.brand img{{width:36px;height:36px}}
+.brand em{{font-style:normal;color:var(--hot)}}
+h1 a.back{{font-size:13px;font-weight:400}}
+h2{{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:18px 0 6px}}
+a{{color:var(--acc)}}
+.hint{{color:var(--dim);font-size:14px;margin:0 0 10px}}
+.pri{{display:inline-block;background:var(--acc);color:#0e1424;font-weight:600;padding:10px 14px;border-radius:10px;text-decoration:none;margin-bottom:6px}}
+.warn{{background:#3a2024;border:1px solid var(--bad);border-radius:10px;padding:10px;font-size:14px;margin-bottom:10px}}
+.printer{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px}}
+.printer header{{display:flex;justify-content:space-between;font-weight:600;margin-bottom:8px}}
+.printer header span{{font-weight:400;font-size:12px;color:var(--dim)}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}}
+.lab{{display:block;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center;color:var(--fg);text-decoration:none}}
+.lab:hover,.lab:focus{{border-color:var(--acc);outline:none}}
+.lab img{{display:block;width:100%;aspect-ratio:4/3;background:#fff;border-radius:4px;image-rendering:pixelated}}
+.lab small{{display:block;margin-top:6px;font-size:13px;color:var(--dim)}}
+</style></head><body>
+<h1><a class="brand" href="/"><img src="/static/icons/icon-192.png" alt=""><span>Spool<em>Switch</em></span></a>
+<a class="back" href="/">← switch spools</a></h1>
+<h2>Slot labels</h2>
+<p class="hint">40 × 30 mm thermal labels at 203 dpi (Phomemo M200 and similar). Tap a label to download it.
+In Labelife, make a 40 × 30 mm label, insert the PNG as a picture, stretch it to fill, print at 100%.</p>
+{warn}<a class="pri" href="/labels.zip" download="SpoolSwitch-slot-labels.zip">Download all (ZIP)</a>
+{"".join(sections)}
+</body></html>"""

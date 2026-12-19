@@ -175,8 +175,9 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
 
     @app.get("/labels", response_class=HTMLResponse)
     async def labels_sheet(request: Request):
-        items = [(p.slot_key(i), loc, p.name) for p, i, _, loc in _items(request)]
-        return labels.sheet_html(items, warn_url=not settings.public_url)
+        groups = [(p.name, [(p.slot_key(i), f"{p.label} {p.labels()[i]}") for i in range(p.slots)])
+                  for p in settings.printers]
+        return labels.sheet_html(groups, warn_url=not settings.public_url)
 
     @app.get("/labels.zip")
     async def labels_zip(request: Request):
@@ -184,7 +185,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for p, i, url, _ in _items(request):
-                z.writestr(f"SpoolSwitch-{p.slot_key(i)}.png", labels.label_thermal(url, p.alias, p.labels()[i]))
+                z.writestr(f"SpoolSwitch-{p.slot_key(i)}.png", labels.label_thermal(url, p.label, p.labels()[i]))
         return Response(buf.getvalue(), media_type="application/zip",
                         headers={"Content-Disposition": 'attachment; filename="SpoolSwitch-slot-labels.zip"'})
 
@@ -199,7 +200,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         if ext == "svg":
             return Response(labels.label_svg(url, title, "SpoolSwitch"), media_type="image/svg+xml")
         headers = {"Content-Disposition": f'attachment; filename="SpoolSwitch-{p.slot_key(slot[1])}.png"'} if download else {}
-        return Response(labels.label_thermal(url, p.alias, p.labels()[slot[1]]), media_type="image/png", headers=headers)
+        return Response(labels.label_thermal(url, p.label, p.labels()[slot[1]]), media_type="image/png", headers=headers)
 
     # ---- UI -----------------------------------------------------------------------
     @app.get("/favicon.ico")

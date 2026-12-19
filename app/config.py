@@ -22,6 +22,7 @@ class Printer:
     host: str
     type: str  # "qidi" | "creality"
     alias: str = ""
+    label: str = ""  # name printed on slot labels, e.g. "i7 Den"; defaults to alias
     port: int = 7125
     slots: int = 4
     aliases: list[str] = field(default_factory=list)
@@ -30,6 +31,7 @@ class Printer:
 
     def __post_init__(self) -> None:
         self.alias = self.alias or self.name
+        self.label = self.label or self.alias
         if self.type not in ("qidi", "creality"):
             raise ValueError(f"printer {self.name}: type must be 'qidi' or 'creality'")
         if not 1 <= self.slots <= 8:
@@ -98,6 +100,7 @@ def load_printers(path: Path) -> list[Printer]:
             Printer(
                 name=p["name"],
                 alias=p.get("alias", ""),
+                label=p.get("label", ""),
                 host=p["host"],
                 port=int(p.get("port", 7125)),
                 type=p["type"],
