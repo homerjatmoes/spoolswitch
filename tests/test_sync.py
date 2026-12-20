@@ -13,9 +13,9 @@ def tdfp(world):
     t = world.tdfp
     # Same spools as Spoolman #1-#5, 3DFP colors slightly off, 3DFP weights differ.
     t.add("AAA111", "Polymaker", "PETG", "Black", "#020202", 700)           # -> #1 (in Q2 1)
-    t.add("BBB222", "Polymaker", "PETG", "White", "#FDFDFD", 760)           # -> #2
+    t.add("BBB222", "Polymaker", "PETG", "White", "#FDFDFD", 760, location="Q2 AMS Slot 2")  # -> #2
     t.add("CCC333", "eSUN", "PLA+", "Red", "#F20A0A", 800)                  # -> #3
-    t.add("DDD444", "eSun", "PLA", "Blue", "#0000F0", 790, location="Den C")  # -> #4
+    t.add("DDD444", "eSun", "PLA", "Blue", "#0000F0", 790, location="SPARKX i7 -Den CFS Lite Slot 3")  # -> #4
     t.add("EEE555", "Polymaker", "ABS", "Gray", "#8A8A8A", 400)             # -> #5 (weight off: weak)
     t.add("ZZZ999", "Sunlu", "PETG", "Green", "#00AA00", 1000)              # only in 3DFP
     return t
@@ -48,8 +48,9 @@ def test_wizard_matches_and_links(client, world, tdfp):
     assert code_of(world, 3) == "CCC333" and tdfp.spools["CCC333"]["external_id"] == "spoolman:3"
     # weights: Spoolman is authoritative (800 g each in the fake)
     assert tdfp.spools["AAA111"]["remaining_grams"] == 800
-    # locations reconciled to Spoolman: Q2 1 / Q2 2; Shelf stays Shelf; Drawer 2 exists
-    assert tdfp.spools["AAA111"]["location"] == "Q2 1" and tdfp.spools["CCC333"]["location"] == "Shelf"
+    # locations reconciled to Spoolman, translated to 3DFP's slot names; Shelf stays Shelf
+    assert tdfp.spools["AAA111"]["location"] == "Q2 AMS Slot 1" and tdfp.spools["CCC333"]["location"] == "Shelf"
+    assert tdfp.spools["DDD444"]["location"] == "SPARKX i7 -Den CFS Lite Slot 3"   # already right, untouched
     assert tdfp.spools["EEE555"]["location"] == "Drawer 2"
     again = client.get("/api/link/candidates").json()
     assert again["pairs"] == [] and len(again["linked"]) == 5
@@ -69,10 +70,10 @@ def test_switch_pushes_moves_in_safe_order(client, world, tdfp):
     # spool 3 (CCC333) into Q2 1, where spool 1 (AAA111) sits in both systems
     r = client.post("/api/switch", json={"slot": "Q2 1", "spool_id": 3}).json()
     assert r["ok"]
-    assert tdfp.spools["CCC333"]["location"] == "Q2 1" and tdfp.spools["AAA111"]["location"] == "Shelf"
+    assert tdfp.spools["CCC333"]["location"] == "Q2 AMS Slot 1" and tdfp.spools["AAA111"]["location"] == "Shelf"
     # undo moves both back, again without tripping the occupied-slot rule
     client.post("/api/undo", json={"history_id": r["history_id"]})
-    assert tdfp.spools["AAA111"]["location"] == "Q2 1" and tdfp.spools["CCC333"]["location"] == "Shelf"
+    assert tdfp.spools["AAA111"]["location"] == "Q2 AMS Slot 1" and tdfp.spools["CCC333"]["location"] == "Shelf"
     st = client.get("/api/sync").json()
     assert not [l for l in st["log"] if "conflict" in l["msg"]]
 
@@ -81,11 +82,11 @@ def test_unknown_location_is_reported_not_fatal(client, world, tdfp):
     link_all(client)
     r = client.post("/api/switch", json={"slot": "Q2 4", "spool_id": 3})
     assert r.status_code == 200 and world.spools[3]["location"] == "Q2 4"
-    tdfp.locations.discard("den a")
-    client.post("/api/switch", json={"slot": "Den A", "spool_id": 2})
+    assert tdfp.spools["CCC333"]["location"] == "Q2 AMS Slot 4"
+    world.spools[2]["location"] = "Drawer 9"           # a shelf name 3DFP doesn't have
+    client.post("/api/sync/poll")
     log = " ".join(l["msg"] for l in client.get("/api/sync").json()["log"])
     assert "invalid_location" in log and "My Locations" in log
-    assert world.spools[2]["location"] == "Den A"  # Spoolman/printers still switched
 
 
 def test_poll_applies_3dfp_moves_but_ignores_own_echo(client, world, tdfp):
@@ -95,6 +96,9 @@ def test_poll_applies_3dfp_moves_but_ignores_own_echo(client, world, tdfp):
     tdfp.touch("CCC333", location="Drawer 2")          # moved with 3DFP Quick Scan
     client.post("/api/sync/poll")
     assert world.spools[3]["location"] == "Drawer 2"
+    tdfp.touch("CCC333", location="SPARKX i7 -Den CFS Lite Slot 1")   # Quick Scan into a slot
+    client.post("/api/sync/poll")
+    assert world.spools[3]["location"] == "Den A"      # stored in SpoolSwitch's own slot text
     tdfp.touch("BBB222", remaining_grams=10)           # weight edits in 3DFP don't win
     client.post("/api/sync/poll")
     assert world.spools[2]["remaining_weight"] == 800
@@ -111,7 +115,7 @@ def test_new_3dfp_spool_created_in_spoolman(client, world, tdfp):
     link_all(client)
     client.post("/api/sync/poll")
     assert not any(code_of(world, i) == "ZZZ999" for i in world.spools)   # pre-existing: not auto-created
-    tdfp.add("NEW123", "Sunlu", "PLA", "Matte Orange", "#FF7F3F", 1000, location="Q2 3")
+    tdfp.add("NEW123", "Sunlu", "PLA", "Matte Orange", "#FF7F3F", 1000, location="Q2 AMS Slot 3")
     client.post("/api/sync/poll")
     new = next(s for s in world.spools.values() if code_of(world, s["id"]) == "NEW123")
     assert new["location"] == "Q2 3" and new["remaining_weight"] == 1000
@@ -158,11 +162,12 @@ def test_weight_push_only_sends_changes(client, world, tdfp):
 async def test_print_end_queues_weight_push(settings, http, world, tdfp):
     from app.slots import SlotMap
     from app.spoolman import Spoolman
-    from app.sync import Sync, SyncDB
+    from app.sync import LocationMap, Sync, SyncDB
     from app.tdfp import Tdfp
     from app.watcher import Watcher
     settings.tdfp_api_key = Fake3DFP.KEY
-    sync = Sync(settings, Spoolman(http, settings.spoolman_url), Tdfp(http, Fake3DFP.KEY), SyncDB(settings.data_dir / "x.db"))
+    sync = Sync(settings, Spoolman(http, settings.spoolman_url), Tdfp(http, Fake3DFP.KEY), SyncDB(settings.data_dir / "x.db"),
+                LocationMap(settings.printers, SlotMap(settings.printers), "{printer} {slot}"))
     w = Watcher(settings.printers, SlotMap(settings.printers), sync.spoolman, http)
     w.on_print_end = sync.print_finished
     w._track_print(settings.printers[0], "printing")
@@ -185,3 +190,35 @@ def test_bad_key_is_reported(settings, http, tdfp):
     with TestClient(create_app(settings, http)) as c:
         r = c.get("/api/link/candidates")
         assert r.status_code == 502 and "invalid_key" in r.json()["detail"]
+
+
+def test_slot_mapping_learned_and_shown(client, tdfp):
+    client.get("/api/link/candidates")
+    st = client.get("/api/sync").json()
+    m = {x["printer"]: x for x in st["slot_mapping"]}
+    assert m["QIDI Q2"]["pattern"] == "Q2 AMS Slot {n}" and m["QIDI Q2"]["source"] == "learned"
+    assert m["SPARKX Den"]["slots"][2] == {"spoolswitch": "Den C", "tdfp": "SPARKX i7 -Den CFS Lite Slot 3"}
+    assert ["Q2 AMS Slot 2", 1] in st["tdfp_locations"]
+
+
+def test_unmapped_printer_is_never_written(settings, http, world, tdfp):
+    # nothing loaded in the Den in 3DFP -> its slot names can't be learned
+    tdfp.spools["DDD444"]["location"] = "Shelf"
+    settings.tdfp_api_key = Fake3DFP.KEY
+    with TestClient(create_app(settings, http)) as c:
+        link_all(c)
+        assert tdfp.spools["DDD444"]["location"] == "Shelf"       # "Den C" not sent
+        c.post("/api/switch", json={"slot": "Den A", "spool_id": 3})
+        assert tdfp.spools["CCC333"]["location"] == "Shelf"
+        log = " ".join(l["msg"] for l in c.get("/api/sync").json()["log"])
+        assert "no 3DFP slot known for 'Den A'" in log
+        assert not [l for l in c.get("/api/sync").json()["log"] if "invalid_location" in l["msg"]]
+
+
+def test_slot_pattern_from_config(settings, http, world, tdfp):
+    tdfp.spools["DDD444"]["location"] = "Shelf"
+    settings.printers[1].tdfp_slot = "SPARKX i7 -Den CFS Lite Slot {n}"
+    settings.tdfp_api_key = Fake3DFP.KEY
+    with TestClient(create_app(settings, http)) as c:
+        link_all(c)
+        assert tdfp.spools["DDD444"]["location"] == "SPARKX i7 -Den CFS Lite Slot 3"

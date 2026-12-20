@@ -34,6 +34,10 @@ button:disabled{opacity:.5}
 .arrow{color:var(--dim)}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
 select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px;max-width:100%;min-width:0;width:100%}
+.map{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
+.mp{border:1px solid var(--line);border-radius:10px;padding:8px;font-size:13px}
+.mp b{display:block;font-size:14px;margin-bottom:4px}.mp.bad{border-color:var(--warn)}
+.mp div{display:flex;justify-content:space-between;gap:6px;color:var(--dim)}.mp div span:last-child{color:var(--fg);text-align:right}
 .log{font-size:13px;color:var(--dim);border-bottom:1px solid var(--line);padding:4px 0}
 .log.warning,.log.error{color:var(--warn)}
 .bar{position:fixed;left:0;right:0;bottom:0;background:#1c2440f0;border-top:1px solid var(--line);padding:10px max(12px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;justify-content:center}
@@ -47,6 +51,14 @@ details summary{cursor:pointer;color:var(--dim);font-size:14px;padding:4px 0}
 
 <h2>3DFP sync <small id="syncState"></small></h2>
 <div class="card" id="status">Loading…</div>
+
+<div id="mapWrap" style="display:none">
+  <h2>Slot mapping <small id="mapState"></small></h2>
+  <p class="hint">How SpoolSwitch's slots line up with your 3DFP printer slots. Learned from spools 3DFP already has
+     loaded. A printer without a pattern is never written to 3DFP: load one spool into it in 3DFP, then press Sync now,
+     or set <code>tdfp_slot</code> for it in config.yaml.</p>
+  <div class="card" id="mapping"></div>
+</div>
 
 <div id="wizard" style="display:none">
   <h2>Suggested links <small id="pairCount"></small></h2>
@@ -96,7 +108,19 @@ async function loadStatus() {
       <span>· Last poll: ${ago(st.last_poll)}</span><span>· Weights pushed: ${ago(st.last_weight_push)} (${esc(st.weight_push)})</span>
       <span>· API calls since start: ${st.requests_since_start}</span></div>` +
     (st.log.map(l => `<div class="log ${esc(l.level)}">${new Date(l.ts * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})} ${esc(l.msg)}</div>`).join('') || '<div class="hint">No activity yet.</div>');
+  renderMapping(st);
   return st;
+}
+
+function renderMapping(st) {
+  $('#mapWrap').style.display = '';
+  const bad = st.slot_mapping.filter(m => !m.pattern).length;
+  $('#mapState').innerHTML = bad ? `<span style="color:var(--warn)">${bad} printer(s) not mapped</span>` : 'all printers mapped';
+  $('#mapping').innerHTML = '<div class="map">' + st.slot_mapping.map(m => `<div class="mp ${m.pattern ? '' : 'bad'}"><b>${esc(m.printer)}</b>` +
+    (m.pattern ? m.slots.map(x => `<div><span>${esc(x.spoolswitch)}</span><span>${esc(x.tdfp)}</span></div>`).join('') + `<div><span></span><span class="hint">${esc(m.source)}</span></div>`
+               : '<div><span>no 3DFP slots found yet</span></div>') + '</div>').join('') + '</div>' +
+    `<details><summary>Location names 3DFP reports (${st.tdfp_locations.length})</summary>` +
+    (st.tdfp_locations.map(([n, c]) => `<div class="log">${esc(n)} · ${c}</div>`).join('') || '<div class="hint">none cached yet</div>') + '</details>';
 }
 
 function render() {
@@ -135,15 +159,15 @@ async function loadCandidates() {
 
 $('#applyBtn').onclick = async () => {
   $('#applyBtn').disabled = true; $('#applyBtn').textContent = 'Linking…';
-  try { const r = await api('/api/link/apply', selection()); await loadStatus(); await loadCandidates(); $('#applyBtn').textContent = `Linked ${r.linked}, created ${r.created}`; }
+  try { const r = await api("/api/link/apply", selection()); await loadCandidates(); await loadStatus(); $('#applyBtn').textContent = `Linked ${r.linked}, created ${r.created}`; }
   catch (e) { alert(e.message); count(); }
 };
 $('#syncBtn').onclick = async () => {
   $('#syncBtn').disabled = true;
-  try { await api('/api/sync/poll', {}); await loadStatus(); await loadCandidates(); } catch (e) { alert(e.message); } finally { $('#syncBtn').disabled = false; }
+  try { await api("/api/sync/poll", {}); await loadCandidates(); await loadStatus(); } catch (e) { alert(e.message); } finally { $('#syncBtn').disabled = false; }
 };
 
-(async () => { const st = await loadStatus(); if (st.enabled) await loadCandidates(); })();
+(async () => { const st = await loadStatus(); if (st.enabled) { await loadCandidates(); await loadStatus(); } })();
 </script>
 </body>
 </html>

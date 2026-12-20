@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -22,7 +23,8 @@ from pathlib import Path
 
 import httpx
 
-from .config import Settings, norm
+from .config import Printer, Settings, norm
+from .slots import SlotMap
 from .spoolman import (Spoolman, archive_spool, create_spool, extra_value, find_or_create_filament,
                        find_or_create_vendor, spool_label)
 from .tdfp import Tdfp, TdfpError, error_text
@@ -56,6 +58,113 @@ def same_location(a: str | None, b: str | None) -> bool:
     return (to_tdfp_location(a) or "").lower() == (to_tdfp_location(b) or "").lower()
 
 
+# ---- slot names: SpoolSwitch "Den C" <-> 3DFP AMS-style "<unit> Slot 3" ------------------
+_SLOT_RX = re.compile(r"(slot\s*#?\s*)(\d+)", re.I)
+
+
+class LocationMap:
+    """Translates slot locations between Spoolman text (LOCATION_FORMAT, e.g. "Den C") and 3DFP's
+    printer/AMS slot locations. A printer's 3DFP pattern comes from config (`tdfp_slot`) or is learned
+    from the location names 3DFP reports for spools already loaded in that printer."""
+
+    def __init__(self, printers: list[Printer], slotmap: SlotMap, fmt: str) -> None:
+        self.printers, self.slotmap, self.fmt = printers, slotmap, fmt
+        self.templates: dict[str, str] = {}
+        self.source: dict[str, str] = {}
+        self.raw: dict[str, int] = {}
+        for p in printers:
+            if p.tdfp_slot:
+                if "{n}" not in p.tdfp_slot:
+                    raise ValueError(f"printer {p.name}: tdfp_slot must contain {{n}}")
+                self.templates[p.name], self.source[p.name] = p.tdfp_slot, "config"
+
+    def _printer_for(self, prefix: str) -> Printer | None:
+        key = norm(prefix)
+        best, best_len, tie = None, 0, False
+        for p in self.printers:
+            for tok in {p.name, p.alias, p.label, *p.aliases}:
+                t = norm(tok)
+                if t and t in key:
+                    if len(t) > best_len:
+                        best, best_len, tie = p, len(t), False
+                    elif len(t) == best_len and best is not p:
+                        tie = True
+        return None if tie else best
+
+    def learn(self, locations) -> None:
+        self.raw = {}
+        for loc in locations:
+            loc = (loc or "").strip()
+            if loc:
+                self.raw[loc] = self.raw.get(loc, 0) + 1
+        found: dict[str, set[str]] = {}
+        for loc in self.raw:
+            m = _SLOT_RX.search(loc)
+            if not m:
+                continue
+            p = self._printer_for(loc[:m.start()])
+            if p and self.source.get(p.name) != "config":
+                found.setdefault(p.name, set()).add(loc[:m.start(2)] + "{n}" + loc[m.end(2):])
+        for name, tmpls in found.items():
+            if len(tmpls) == 1:
+                self.templates[name], self.source[name] = tmpls.pop(), "learned"
+            else:
+                log.warning("printer %s: several 3DFP slot patterns %s; set tdfp_slot in config.yaml", name, tmpls)
+
+    def _match_tdfp(self, loc: str):
+        for name, tmpl in self.templates.items():
+            a, b = tmpl.split("{n}", 1)
+            m = re.fullmatch(re.escape(a.strip()) + r"\s*(\d+)\s*" + re.escape(b.strip()), loc.strip(), re.I)
+            if m:
+                idx = int(m.group(1)) - 1
+                p = self.slotmap.printer(name)
+                if 0 <= idx < p.slots:
+                    return name, idx
+        return None
+
+    def to_tdfp(self, loc: str | None) -> tuple[bool, str | None]:
+        """(ok, value). ok=False: a slot whose 3DFP name isn't known yet (don't send anything)."""
+        loc = (loc or "").strip()
+        if not loc or loc.lower() == SHELF:
+            return True, None
+        if self._match_tdfp(loc):
+            return True, loc  # already a 3DFP slot name
+        slot = self.slotmap.resolve(loc)
+        if slot:
+            tmpl = self.templates.get(slot[0])
+            return (True, tmpl.replace("{n}", str(slot[1] + 1))) if tmpl else (False, None)
+        return True, loc
+
+    def from_tdfp(self, loc: str | None) -> str:
+        loc = (loc or "").strip()
+        if not loc or loc.lower() == SHELF:
+            return "Shelf"
+        hit = self._match_tdfp(loc)
+        if hit:
+            return self.slotmap.printer(hit[0]).location(hit[1], self.fmt)
+        return loc
+
+    def canon(self, loc: str | None) -> str:
+        loc = (loc or "").strip()
+        if not loc or loc.lower() == SHELF:
+            return SHELF
+        hit = self._match_tdfp(loc) or self.slotmap.resolve(loc)
+        return f"slot:{hit[0]}:{hit[1]}" if hit else loc.lower()
+
+    def same(self, a: str | None, b: str | None) -> bool:
+        return self.canon(a) == self.canon(b)
+
+    def status(self) -> list[dict]:
+        out = []
+        for p in self.printers:
+            tmpl = self.templates.get(p.name)
+            out.append({"printer": p.name, "pattern": tmpl, "source": self.source.get(p.name),
+                        "slots": [{"spoolswitch": p.location(i, self.fmt),
+                                   "tdfp": tmpl.replace("{n}", str(i + 1)) if tmpl else None}
+                                  for i in range(p.slots)]})
+        return out
+
+
 # ---- colour / matching -----------------------------------------------------------------
 def _hex_rgb(h: str | None):
     h = (h or "").split(",")[0].strip().lstrip("#")
@@ -87,7 +196,7 @@ def delta_e(a: str | None, b: str | None) -> float | None:
     return math.dist(_lab(ra), _lab(rb))
 
 
-def match_score(t: dict, s: dict, tolerance: float) -> float:
+def match_score(t: dict, s: dict, tolerance: float, same=same_location) -> float:
     """Higher is better; 0 = no match. t = 3DFP spool, s = Spoolman spool."""
     f = s.get("filament") or {}
     vendor = norm((f.get("vendor") or {}).get("name"))
@@ -111,7 +220,7 @@ def match_score(t: dict, s: dict, tolerance: float) -> float:
     rt, rs = t.get("remaining_grams"), s.get("remaining_weight")
     if rt is not None and rs is not None:
         score += max(0.0, 1 - abs(float(rt) - float(rs)) / 300)  # tells duplicates apart
-    if same_location(t.get("location"), s.get("location")):
+    if same(t.get("location"), s.get("location")):
         score += 0.5
     return score
 
@@ -164,9 +273,16 @@ class Sync:
     spoolman: Spoolman
     tdfp: Tdfp
     db: SyncDB
+    locmap: LocationMap
     log_lines: list[dict] = field(default_factory=list)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _weight_due: float = 0.0
+
+    def __post_init__(self) -> None:
+        self.locmap.learn(t.get("location") for t in self.db.cache_all())
+
+    def _relearn(self) -> None:
+        self.locmap.learn(t.get("location") for t in self.db.cache_all())
 
     @property
     def enabled(self) -> bool:
@@ -225,8 +341,16 @@ class Sync:
         except httpx.HTTPError:
             return
         code_of = {s["id"]: c for c, s in self.links(list(sm.values())).items()}
-        updates = [{"short_code": code_of[c["spool_id"]], "location": to_tdfp_location(c["new"])}
-                   for c in changes if c["spool_id"] in code_of]
+        updates = []
+        for c in changes:
+            if c["spool_id"] not in code_of:
+                continue
+            ok, val = self.locmap.to_tdfp(c["new"])
+            if not ok:
+                self.note("warning", f"no 3DFP slot known for '{c['new']}' yet; {code_of[c['spool_id']]} not moved "
+                                     "in 3DFP (see Slot mapping on /link)")
+                continue
+            updates.append({"short_code": code_of[c["spool_id"]], "location": val})
         await self._patch(updates, "location")
 
     async def push_weights(self, sm_spools: list[dict] | None = None) -> None:
@@ -273,6 +397,7 @@ class Sync:
         first = as_of is None
         before = {t["short_code"].upper(): t for t in self.db.cache_all()}
         self.db.cache_put(res["data"])
+        self._relearn()
         links = self.links(sm_spools)
         created = moved = archived = 0
         for t in res["data"]:
@@ -287,9 +412,9 @@ class Sync:
                 continue
             # 3DFP-side move (e.g. Quick Scan): apply to Spoolman unless it is just our own push echoing.
             prev = before.get(code)
-            tdfp_moved = prev is None or not same_location(prev.get("location"), t.get("location"))
-            if not first and tdfp_moved and not same_location(t.get("location"), s.get("location")):
-                new = from_tdfp_location(t.get("location"))
+            tdfp_moved = prev is None or not self.locmap.same(prev.get("location"), t.get("location"))
+            if not first and tdfp_moved and not self.locmap.same(t.get("location"), s.get("location")):
+                new = self.locmap.from_tdfp(t.get("location"))
                 try:
                     await self.spoolman.set_location(s["id"], new)
                     s["location"] = new
@@ -334,8 +459,10 @@ class Sync:
         updates = []
         for code, s in self.links(sm_spools).items():
             cached = self.db.cache_get(code)
-            if cached is not None and not same_location(cached.get("location"), s.get("location")):
-                updates.append({"short_code": code, "location": to_tdfp_location(s.get("location"))})
+            if cached is not None and not self.locmap.same(cached.get("location"), s.get("location")):
+                ok, val = self.locmap.to_tdfp(s.get("location"))
+                if ok:
+                    updates.append({"short_code": code, "location": val})
         # spools leaving a slot first, so an occupied slot never blocks the move in
         updates.sort(key=lambda u: u["location"] is not None)
         await self._patch(updates, "location reconcile")
@@ -349,7 +476,7 @@ class Sync:
                                                 t.get("rgb"))
             await self.spoolman.ensure_text_field(self.settings.link_field, "3DFP code")
             s = await create_spool(self.spoolman, fil, t.get("remaining_grams"),
-                                   location or from_tdfp_location(t.get("location")),
+                                   location or self.locmap.from_tdfp(t.get("location")),
                                    {self.settings.link_field: code})
         except httpx.HTTPError as exc:
             self.note("warning", f"creating {code} in Spoolman failed: {exc}")
@@ -379,6 +506,7 @@ class Sync:
         if not t:
             return None
         self.db.cache_put([t])
+        self._relearn()
         sid = parse_ext(t.get("external_id"))
         if sid and (s := next((x for x in sm_spools if x["id"] == sid), None)):
             await self.spoolman.ensure_text_field(self.settings.link_field, "3DFP code")
@@ -393,6 +521,7 @@ class Sync:
     async def candidates(self) -> dict:
         res = await self.tdfp.spools()  # full list (one request)
         self.db.cache_put(res["data"])
+        self._relearn()
         if res.get("as_of") and not self.db.get("as_of"):
             self.db.set("as_of", res["as_of"])
         sm_spools = await self.spoolman.spools()
@@ -400,7 +529,7 @@ class Sync:
         linked_sm = {s["id"] for s in links.values()}
         free_t = [t for t in res["data"] if t.get("short_code") and t["short_code"].upper() not in links]
         free_s = [s for s in sm_spools if s["id"] not in linked_sm]
-        scored = sorted(((match_score(t, s, self.settings.color_tolerance), i, j)
+        scored = sorted(((match_score(t, s, self.settings.color_tolerance, self.locmap.same), i, j)
                          for i, t in enumerate(free_t) for j, s in enumerate(free_s)), reverse=True)
         used_t, used_s, pairs = set(), set(), []
         for sc, i, j in scored:
@@ -478,6 +607,8 @@ class Sync:
             "rate_remaining_this_minute": self.tdfp.rate_remaining,
             "weight_push": self.settings.tdfp_weight_push,
             "log": self.log_lines[:15],
+            "slot_mapping": self.locmap.status(),
+            "tdfp_locations": sorted(self.locmap.raw.items(), key=lambda kv: kv[0].lower()),
         }
 
 

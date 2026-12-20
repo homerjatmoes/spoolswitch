@@ -66,7 +66,9 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         sm = Spoolman(client, settings.spoolman_url)
         watcher = Watcher(settings.printers, slotmap, sm, client, settings.poll_seconds)
         db_path = settings.data_dir / "spoolswitch.db"
-        sync = Sync(settings, sm, Tdfp(client, settings.tdfp_api_key), SyncDB(db_path))
+        from .sync import LocationMap
+        sync = Sync(settings, sm, Tdfp(client, settings.tdfp_api_key), SyncDB(db_path),
+                    LocationMap(settings.printers, slotmap, settings.location_format))
         watcher.on_print_end = sync.print_finished
         switcher = Switcher(settings, slotmap, sm, watcher, History(db_path), on_moves=sync.push_moves)
         state.update(client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)

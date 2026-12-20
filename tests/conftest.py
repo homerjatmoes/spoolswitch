@@ -118,8 +118,10 @@ class Fake3DFP:
         self.clock = 0
         self.spools: dict[str, dict] = {}
         self.deleted: list[tuple[str, str]] = []
-        self.locations = {"q2 1", "q2 2", "q2 3", "q2 4", "den a", "den b", "den c", "den d", "drawer 2"}
-        self.slot_locations = {l for l in self.locations if l != "drawer 2"}  # hold one spool each
+        # AMS-style printer slots like the user's 3DFP, plus one ordinary location
+        self.slot_locations = {f"q2 ams slot {n}" for n in range(1, 5)} | \
+                              {f"sparkx i7 -den cfs lite slot {n}" for n in range(1, 5)}
+        self.locations = self.slot_locations | {"drawer 2"}
         self.calls = []
 
     def now(self):

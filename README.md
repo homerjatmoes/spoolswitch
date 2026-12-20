@@ -36,9 +36,11 @@ No login: keep it LAN-only or behind your proxy's auth.
 
 ## 3DFP sync (stage 2)
 1. Put your key in the stack's `.env` as `TDFP_API_KEY=3dfp_...` and restart. Never commit it.
-2. In 3DFP, create a location (My Locations) for every slot, named exactly like the slot labels' Location
-   text: `Q2 1`-`Q2 4`, `Plus5 1`-`4`, `Den A`-`D`, `Office A`-`D`, plus any shelf names you use in Spoolman.
-   An unknown name is refused by 3DFP and shows up in the sync log.
+2. Your 3DFP printers keep their AMS-style slots (e.g. "Q2 AMS ... Slot 1"). SpoolSwitch learns each printer's
+   3DFP slot names from spools 3DFP already has loaded there and shows the result under **Slot mapping** on
+   `/link` (Den C = the Den's Slot 3). A printer with nothing loaded in 3DFP isn't mapped and is never written to:
+   load one spool into it in 3DFP and press **Sync now**, or set `tdfp_slot: "<exact 3DFP name> Slot {n}"` for
+   it in `config.yaml`. Shelf names you use in Spoolman (other than "Shelf") must exist in 3DFP My Locations.
 3. Open **3DFP sync** (`/link`). It matches 3DFP spools to Spoolman spools by brand, material and color
    (remaining weight tells identical spools apart). Untick wrong pairs, pick or create the rest, press **Link**.
 

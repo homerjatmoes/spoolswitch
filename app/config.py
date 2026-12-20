@@ -23,6 +23,7 @@ class Printer:
     type: str  # "qidi" | "creality"
     alias: str = ""
     label: str = ""  # name printed on slot labels, e.g. "i7 Den"; defaults to alias
+    tdfp_slot: str = ""  # 3DFP location of this printer's slots, e.g. "Q2 AMS Slot {n}"; learned if blank
     port: int = 7125
     slots: int = 4
     aliases: list[str] = field(default_factory=list)
@@ -106,6 +107,7 @@ def load_printers(path: Path) -> list[Printer]:
                 name=p["name"],
                 alias=p.get("alias", ""),
                 label=p.get("label", ""),
+                tdfp_slot=p.get("tdfp_slot", "") or "",
                 host=p["host"],
                 port=int(p.get("port", 7125)),
                 type=p["type"],
