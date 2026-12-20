@@ -106,7 +106,10 @@ def test_poll_applies_3dfp_moves_but_ignores_own_echo(client, world, tdfp):
 
 def test_spoolman_side_edit_is_pushed_on_poll(client, world, tdfp):
     link_all(client)
-    world.spools[5]["location"] = "Shelf"              # edited in Spoolman's own UI
+    world.spools[5]["location"] = "Q2 3"               # edited in Spoolman's own UI
+    client.post("/api/sync/poll")
+    assert tdfp.spools["EEE555"]["location"] == "Q2 AMS Slot 3"
+    world.spools[5]["location"] = "Shelf"              # a bare Shelf takes it out of the slot
     client.post("/api/sync/poll")
     assert tdfp.spools["EEE555"]["location"] == "Shelf"
 
@@ -222,3 +225,41 @@ def test_slot_pattern_from_config(settings, http, world, tdfp):
     with TestClient(create_app(settings, http)) as c:
         link_all(c)
         assert tdfp.spools["DDD444"]["location"] == "SPARKX i7 -Den CFS Lite Slot 3"
+
+
+def test_learns_real_3dfp_slot_names():
+    """Location names exactly as the user's 3DFP reports them (2026-12-19)."""
+    from app.config import Printer
+    from app.slots import SlotMap
+    from app.sync import LocationMap
+    printers = [Printer(name="QIDI Q2", alias="Q2", host="h", type="qidi"),
+                Printer(name="QIDI Plus 5", alias="Plus5", host="h", type="qidi"),
+                Printer(name="SPARKX i7 Den", alias="Den", host="h", type="creality"),
+                Printer(name="SPARKX i7 Office", alias="Office", host="h", type="creality")]
+    lm = LocationMap(printers, SlotMap(printers), "{printer} {slot}")
+    lm.learn(["Den: Shelf 1"] * 167 + ["Office"] * 2 + [
+        "Printer: Plus 5 (jKw3dtp), AMS: A-2", "Printer: Plus 5 (jKw3dtp), AMS: A-4",
+        "Printer: Q2 (M4nQmby), AMS: A-1", "Printer: Q2 (M4nQmby), AMS: A-2", "Printer: Q2 (M4nQmby), AMS: A-4",
+        "Printer: SPARKX i7 -Den (X1banFb), AMS: A-1", "Printer: SPARKX i7 -Den (X1banFb), AMS: A-3",
+        "Printer: SPARKX i7 -Office (gWHBPEJ), AMS: A-1", "Printer: SPARKX i7 -Office (gWHBPEJ), AMS: A-4"])
+    assert all(x["pattern"] for x in lm.status())
+    assert lm.to_tdfp("Den C") == (True, "Printer: SPARKX i7 -Den (X1banFb), AMS: A-3")
+    assert lm.to_tdfp("Plus5 1") == (True, "Printer: Plus 5 (jKw3dtp), AMS: A-1")   # empty slot, still known
+    assert lm.to_tdfp("Office D") == (True, "Printer: SPARKX i7 -Office (gWHBPEJ), AMS: A-4")
+    assert lm.from_tdfp("Printer: Q2 (M4nQmby), AMS: A-2") == "Q2 2"
+    assert lm.from_tdfp("printer: q2 (m4nqmby), ams: a-2") == "Q2 2"
+    assert lm.from_tdfp("Den: Shelf 1") == "Den: Shelf 1"                            # ordinary shelf untouched
+    assert lm.to_tdfp("Den: Shelf 1") == (True, "Den: Shelf 1")
+    assert lm.same("Office B", "Printer: SPARKX i7 -Office (gWHBPEJ), AMS: A-2")
+    assert lm.to_tdfp("Shelf") == (True, None)
+
+
+def test_plain_shelf_never_overwrites_specific_shelf(client, world, tdfp):
+    tdfp.locations.add("den: shelf 1")
+    tdfp.spools["CCC333"]["location"] = "Den: Shelf 1"    # Spoolman #3 is just "Shelf"
+    link_all(client)
+    client.post("/api/sync/poll")
+    assert tdfp.spools["CCC333"]["location"] == "Den: Shelf 1"
+    # but taking a spool out of a slot does move it out in 3DFP
+    client.post("/api/unload", json={"slot": "Q2 1"})
+    assert tdfp.spools["AAA111"]["location"] == "Shelf"

@@ -59,7 +59,16 @@ def same_location(a: str | None, b: str | None) -> bool:
 
 
 # ---- slot names: SpoolSwitch "Den C" <-> 3DFP AMS-style "<unit> Slot 3" ------------------
-_SLOT_RX = re.compile(r"(slot\s*#?\s*)(\d+)", re.I)
+# "... Slot 3" or 3DFP's own "Printer: Q2 (M4nQmby), AMS: A-3" (unit letter, dash, slot number)
+_SLOT_RXS = (re.compile(r"(ams\s*:?\s*[a-h]\s*-\s*)(\d+)\s*$", re.I),
+             re.compile(r"(slot\s*#?\s*)(\d+)", re.I))
+
+
+def _slot_match(loc: str):
+    for rx in _SLOT_RXS:
+        if m := rx.search(loc):
+            return m
+    return None
 
 
 class LocationMap:
@@ -99,7 +108,7 @@ class LocationMap:
                 self.raw[loc] = self.raw.get(loc, 0) + 1
         found: dict[str, set[str]] = {}
         for loc in self.raw:
-            m = _SLOT_RX.search(loc)
+            m = _slot_match(loc)
             if not m:
                 continue
             p = self._printer_for(loc[:m.start()])
@@ -153,6 +162,14 @@ class LocationMap:
 
     def same(self, a: str | None, b: str | None) -> bool:
         return self.canon(a) == self.canon(b)
+
+    def should_write(self, src: str | None, dst: str | None) -> bool:
+        """Copy location src over dst? A bare "Shelf" only means "not in a printer", so it never
+        replaces a more specific shelf (e.g. 3DFP "Den: Shelf 1"); it does replace a slot."""
+        cs, cd = self.canon(src), self.canon(dst)
+        if cs == cd:
+            return False
+        return not (cs == SHELF and not cd.startswith("slot:"))
 
     def status(self) -> list[dict]:
         out = []
@@ -413,7 +430,7 @@ class Sync:
             # 3DFP-side move (e.g. Quick Scan): apply to Spoolman unless it is just our own push echoing.
             prev = before.get(code)
             tdfp_moved = prev is None or not self.locmap.same(prev.get("location"), t.get("location"))
-            if not first and tdfp_moved and not self.locmap.same(t.get("location"), s.get("location")):
+            if not first and tdfp_moved and self.locmap.should_write(t.get("location"), s.get("location")):
                 new = self.locmap.from_tdfp(t.get("location"))
                 try:
                     await self.spoolman.set_location(s["id"], new)
@@ -459,7 +476,7 @@ class Sync:
         updates = []
         for code, s in self.links(sm_spools).items():
             cached = self.db.cache_get(code)
-            if cached is not None and not self.locmap.same(cached.get("location"), s.get("location")):
+            if cached is not None and self.locmap.should_write(s.get("location"), cached.get("location")):
                 ok, val = self.locmap.to_tdfp(s.get("location"))
                 if ok:
                     updates.append({"short_code": code, "location": val})
