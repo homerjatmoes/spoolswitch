@@ -3,6 +3,7 @@ services:
     build:
       context: https://github.com/homerjatmoes/spoolswitch.git#main   # Docker pulls and builds from GitHub
     image: spoolswitch:latest
+    pull_policy: build     # always build from GitHub; never look for this image on Docker Hub
     container_name: spoolswitch
     restart: unless-stopped
     env_file: .env
