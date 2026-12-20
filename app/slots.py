@@ -78,10 +78,12 @@ _SPOOLMAN_QR = re.compile(r"web\+spoolman:s-(\d+)", re.I)
 _SLOT_URL = re.compile(r"/s/([^/?#\s]+)")
 _SLOT_URI = re.compile(r"^spoolswitch:slot:(.+)$", re.I)
 _TDFP = re.compile(r"/my/spools?/([A-Za-z0-9_-]+)", re.I)
-_TDFP_HOST = re.compile(r"^(?:https?://)?(?:www\.)?3dfilamentprofiles\.com(/[^\s]*)?$", re.I)
-_TDFP_FILAMENT = re.compile(r"/filaments?/(?:details/)?(\d+)", re.I)
+# 3DFP labels use its short domain spooldb.com (e.g. https://spooldb.com/se/4t0zc9Blh) or the full one
+_TDFP_HOST = re.compile(r"^(?:https?://)?(?:www\.)?(?:3dfilamentprofiles|spooldb)\.com(/[^\s]*)?$", re.I)
+_TDFP_FILAMENT = re.compile(r"/(?:filaments?/(?:details/)?|f/)(\d+)(?:/|$)", re.I)
 _BARE_CODE = re.compile(r"^[A-Za-z0-9]{6,12}$")
-_SKIP_SEG = {"my", "spool", "spools", "edit", "label", "s", "details", "filament", "filaments", "location", "locations"}
+_SKIP_SEG = {"my", "spool", "spools", "edit", "label", "s", "se", "sd", "details", "filament", "filaments",
+             "location", "locations"}
 
 
 def _parse_tdfp_url(t: str) -> dict | None:

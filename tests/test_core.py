@@ -50,6 +50,10 @@ def test_parse_scan(printers):
         {"kind": "tdfp_filament", "filament_id": 4521}
     assert parse_scan("https://3dfilamentprofiles.com/my/spool/AB12cd?ref=label", sm)["code"] == "AB12cd"
     assert parse_scan("IZD4TMCFU", sm) == {"kind": "tdfp", "code": "IZD4TMCFU"}
+    # the real label format (user's 3DFP spool label, 2026-12-19)
+    assert parse_scan("https://spooldb.com/se/4t0zc9Blh", sm) == {"kind": "tdfp", "code": "4t0zc9Blh"}
+    assert parse_scan("spooldb.com/s/4t0zc9Blh", sm)["code"] == "4t0zc9Blh"
+    assert parse_scan("https://spooldb.com/f/4521", sm) == {"kind": "tdfp_filament", "filament_id": 4521}
     assert parse_scan("https://3dfilamentprofiles.com/", sm)["kind"] == "unknown"
 
 
