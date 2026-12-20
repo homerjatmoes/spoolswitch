@@ -10,6 +10,7 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
+from typing import Callable
 
 import httpx
 
@@ -40,6 +41,8 @@ class Watcher:
     _last_posted: dict[str, tuple[int, int] | None] = field(default_factory=dict)
     _warned: set = field(default_factory=set)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    on_print_end: Callable[[str], None] | None = None
+    _print_state: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for p in self.printers:
@@ -48,14 +51,23 @@ class Watcher:
     # ---- printer queries ----------------------------------------------------------
     async def active_slot(self, p: Printer) -> int | None:
         """0-based index of the slot currently feeding, or None."""
-        if p.type == "qidi":
-            r = await self.http.get(f"{p.base_url}/printer/objects/query", params={"box_extras": ""})
-            r.raise_for_status()
-            val = r.json()["result"]["status"].get("box_extras", {}).get("loaded_slot")
-            return parse_qidi_slot(val, p.slots)
-        r = await self.http.get(f"{p.base_url}/printer/objects/query", params={"box": ""})
+        obj = "box_extras" if p.type == "qidi" else "box"
+        r = await self.http.get(f"{p.base_url}/printer/objects/query", params={obj: "", "print_stats": "state"})
         r.raise_for_status()
-        return parse_creality_slot(r.json()["result"]["status"].get("box") or {}, p.slots)
+        status = r.json()["result"]["status"]
+        self._track_print(p, (status.get("print_stats") or {}).get("state"))
+        if p.type == "qidi":
+            return parse_qidi_slot((status.get("box_extras") or {}).get("loaded_slot"), p.slots)
+        return parse_creality_slot(status.get("box") or {}, p.slots)
+
+    def _track_print(self, p: Printer, state: str | None) -> None:
+        if state is None:
+            return
+        prev = self._print_state.get(p.name)
+        self._print_state[p.name] = state
+        if prev in ("printing", "paused") and state not in ("printing", "paused") and self.on_print_end:
+            log.info("%s: print ended (%s)", p.name, state)
+            self.on_print_end(p.name)
 
     async def spoolman_connected(self, p: Printer) -> bool:
         r = await self.http.get(f"{p.base_url}/server/spoolman/status")

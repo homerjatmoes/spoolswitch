@@ -6,8 +6,9 @@ Scan a slot label, scan a spool, done. Spoolman's Location field is the source o
 "which spool is in which slot"; the watcher module posts the active slot's spool to each
 printer's Moonraker so native Spoolman usage tracking charges the right spool.
 
-Stage 1 = watcher module + slot QR labels + scan-to-switch web page, against Spoolman only.
-(3DFP API sync is stage 2; automatic assignment from box data and NFC readers is stage 3.)
+- Stage 1: watcher module, slot QR labels, scan-to-switch web page (Spoolman).
+- Stage 2: 3D Filament Profiles (3DFP) link wizard and sync through the 3DFP API.
+- Stage 3 (later): automatic assignment from box data, NFC readers.
 
 ## Deploy (Unraid, Compose Manager Plus)
 1. In Compose Manager Plus, add a stack and paste `compose.yaml` from this repo. It builds straight from
@@ -32,6 +33,27 @@ No login: keep it LAN-only or behind your proxy's auth.
 - The spool currently in that slot goes to `PARK_LOCATION`. `previous` makes it take the incoming spool's old shelf spot.
 - A 3DFP label the app hasn't seen asks you to pick the spool once; the code is stored in Spoolman extra field `tdfp_code` and later scans resolve by themselves. (Stage 2's link wizard uses the same field.)
 - Slot QR codes open `PUBLIC_URL/s/<printer>-<slot>`, so the phone's stock camera app also works: it opens the page with the slot preselected.
+
+## 3DFP sync (stage 2)
+1. Put your key in the stack's `.env` as `TDFP_API_KEY=3dfp_...` and restart. Never commit it.
+2. In 3DFP, create a location (My Locations) for every slot, named exactly like the slot labels' Location
+   text: `Q2 1`-`Q2 4`, `Plus5 1`-`4`, `Den A`-`D`, `Office A`-`D`, plus any shelf names you use in Spoolman.
+   An unknown name is refused by 3DFP and shows up in the sync log.
+3. Open **3DFP sync** (`/link`). It matches 3DFP spools to Spoolman spools by brand, material and color
+   (remaining weight tells identical spools apart). Untick wrong pairs, pick or create the rest, press **Link**.
+
+What stays in step after that:
+| What | Direction | When |
+|---|---|---|
+| Link | Spoolman extra field `tdfp_code` = 3DFP code; 3DFP `external_id` = `spoolman:<id>` | wizard, first scan |
+| Location | both ways | switches/undo push at once; 3DFP Quick Scan moves arrive at the next poll; Spoolman-side edits are pushed after each poll |
+| Remaining weight | Spoolman → 3DFP (absolute grams) | ~90 s after each print ends, plus daily |
+| New spools | 3DFP → Spoolman (vendor/filament created if missing) | next poll, or at once when you scan the new label |
+| Deleted in 3DFP | Spoolman spool archived | next poll |
+
+Spools already in 3DFP when you ran the wizard are never auto-created; link them in the wizard.
+Request use: one call per poll plus one per batch of up to 50 changes (switch, weights). At the default
+2-hour poll that's a few hundred calls a month; the status card on `/link` counts them.
 
 ## Watcher rules (same as active_spool_watcher v2)
 - Location `<alias or name> <slot>` (case/space/hyphen-insensitive; 1-4 QIDI, A-D or 1-4 Creality) maps a spool to a slot. Two spools claiming one slot: neither is used, warned once.

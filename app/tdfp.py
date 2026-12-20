@@ -1,0 +1,102 @@
+"""3D Filament Profiles (3DFP) API client.
+
+Docs: https://3dfilamentprofiles.com/docs/api
+- Auth: Authorization: Bearer 3dfp_...
+- GET /my/spools[?updated_since=ISO]  -> {data: [...], deleted: [...], as_of}
+- GET /my/spools/{short_code}
+- PATCH /my/spools  (array of <=50 updates, applied in order; per-item errors; counts as one request)
+- 60 req/min per key, monthly quota; 400/404/422 count, 401/402 don't.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import httpx
+
+log = logging.getLogger("spoolswitch.tdfp")
+BASE = "https://3dfilamentprofiles.com/api/v1"
+BULK_MAX = 50
+
+
+class TdfpError(Exception):
+    def __init__(self, status: int, code: str, message: str = "") -> None:
+        super().__init__(f"3DFP {status} {code}: {message}".strip())
+        self.status, self.code = status, code
+
+
+class Tdfp:
+    def __init__(self, http: httpx.AsyncClient, key: str, base: str = BASE) -> None:
+        self.http, self.key, self.base = http, key, base.rstrip("/")
+        self.requests = 0
+        self.rate_remaining: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.key)
+
+    async def _req(self, method: str, path: str, **kw) -> Any:
+        if not self.key:
+            raise TdfpError(0, "no_key", "TDFP_API_KEY is not set")
+        headers = {"Authorization": f"Bearer {self.key}", "Accept": "application/json"}
+        for attempt in range(3):
+            r = await self.http.request(method, self.base + path, headers=headers, timeout=30, **kw)
+            self.requests += 1
+            self.rate_remaining = r.headers.get("X-RateLimit-Remaining", self.rate_remaining)
+            if r.status_code == 429 and attempt < 2:
+                wait = min(float(r.headers.get("Retry-After", "5") or 5), 60)
+                log.warning("3DFP rate limited; waiting %ss", wait)
+                await asyncio.sleep(wait)
+                continue
+            break
+        if r.status_code == 204:
+            return None
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        if r.status_code >= 400:
+            err = body.get("error") if isinstance(body, dict) else None
+            if isinstance(err, dict):
+                code, msg = err.get("code", ""), err.get("message", "")
+            else:
+                code, msg = (err or body.get("code") or "error") if isinstance(body, dict) else "error", \
+                    (body.get("message", "") if isinstance(body, dict) else "")
+            raise TdfpError(r.status_code, str(code), str(msg))
+        return body
+
+    async def spools(self, updated_since: str | None = None) -> dict:
+        params = {"updated_since": updated_since} if updated_since else None
+        body = await self._req("GET", "/my/spools", params=params)
+        return {"data": body.get("data") or [], "deleted": body.get("deleted") or [],
+                "as_of": body.get("as_of")}
+
+    async def spool(self, code: str) -> dict | None:
+        try:
+            body = await self._req("GET", f"/my/spools/{code}")
+        except TdfpError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        return body.get("data", body) if isinstance(body, dict) else None
+
+    async def patch_many(self, updates: list[dict]) -> list[dict]:
+        """Bulk update in order, 50 per call. Returns one result per update (may hold 'error')."""
+        out: list[dict] = []
+        for i in range(0, len(updates), BULK_MAX):
+            chunk = updates[i:i + BULK_MAX]
+            body = await self._req("PATCH", "/my/spools", json=chunk)
+            data = (body or {}).get("data") or []
+            for upd, res in zip(chunk, data + [{}] * (len(chunk) - len(data))):
+                out.append({"short_code": upd["short_code"], **(res or {})})
+        return out
+
+
+def error_text(item: dict) -> str | None:
+    err = item.get("error")
+    if not err:
+        return None
+    if isinstance(err, dict):
+        return f"{err.get('code', 'error')}: {err.get('message', '')}".strip(": ")
+    return str(err)

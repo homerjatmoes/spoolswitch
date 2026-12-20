@@ -17,6 +17,8 @@ from .config import Settings, load_settings
 from .slots import SlotMap, build_assignments, parse_scan
 from .spoolman import Spoolman, extra_value, summarize
 from .switch import History, SwitchError, Switcher
+from .sync import Sync, SyncDB
+from .tdfp import Tdfp, TdfpError
 from .watcher import Watcher
 
 STATIC = Path(__file__).parent / "static"
@@ -41,6 +43,16 @@ class UndoReq(BaseModel):
     history_id: int
 
 
+class LinkPair(BaseModel):
+    code: str
+    spool_id: int
+
+
+class LinkReq(BaseModel):
+    pairs: list[LinkPair] = []
+    create: list[str] = []
+
+
 def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None = None) -> FastAPI:
     settings = settings or load_settings()
     logging.basicConfig(level=settings.log_level.upper(), format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -53,14 +65,19 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         slotmap = SlotMap(settings.printers)
         sm = Spoolman(client, settings.spoolman_url)
         watcher = Watcher(settings.printers, slotmap, sm, client, settings.poll_seconds)
-        state.update(client=client, slotmap=slotmap, sm=sm, watcher=watcher,
-                     switcher=Switcher(settings, slotmap, sm, watcher, History(settings.data_dir / "spoolswitch.db")))
-        task = asyncio.create_task(watcher.run()) if settings.watcher_enabled else None
+        db_path = settings.data_dir / "spoolswitch.db"
+        sync = Sync(settings, sm, Tdfp(client, settings.tdfp_api_key), SyncDB(db_path))
+        watcher.on_print_end = sync.print_finished
+        switcher = Switcher(settings, slotmap, sm, watcher, History(db_path), on_moves=sync.push_moves)
+        state.update(client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
+        tasks = []
+        if settings.watcher_enabled:
+            tasks += [asyncio.create_task(watcher.run()), asyncio.create_task(sync.run())]
         try:
             yield
         finally:
-            if task:
-                task.cancel()
+            for t in tasks:
+                t.cancel()
             if http is None:
                 await client.aclose()
 
@@ -134,6 +151,8 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             spools = await _spools()
             hit = next((s for s in spools
                         if (extra_value(s, settings.link_field) or "").lower() == code), None)
+            if not hit and state["sync"].enabled:
+                hit = await state["sync"].lookup(res["code"])  # via 3DFP: linked by external_id, or new
             if hit:
                 res = {"kind": "spool", "spool_id": hit["id"], "via": "3dfp", "code": res["code"]}
             else:
@@ -158,6 +177,45 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     @app.post("/api/undo")
     async def api_undo(req: UndoReq):
         return await state["switcher"].undo(req.history_id)
+
+    # ---- 3DFP sync / link wizard ----------------------------------------------------
+    def _need_sync():
+        if not state["sync"].enabled:
+            raise HTTPException(400, "TDFP_API_KEY is not set")
+        return state["sync"]
+
+    @app.get("/api/sync")
+    async def api_sync_status():
+        return state["sync"].status()
+
+    @app.post("/api/sync/poll")
+    async def api_sync_poll():
+        sync = _need_sync()
+        await sync.poll()
+        return sync.status()
+
+    @app.post("/api/sync/weights")
+    async def api_sync_weights():
+        sync = _need_sync()
+        await sync.push_weights()
+        return sync.status()
+
+    @app.get("/api/link/candidates")
+    async def api_link_candidates():
+        sync = _need_sync()
+        try:
+            return await sync.candidates()
+        except TdfpError as exc:
+            raise HTTPException(502, str(exc))
+
+    @app.post("/api/link/apply")
+    async def api_link_apply(req: LinkReq):
+        sync = _need_sync()
+        return await sync.apply_links([p.model_dump() for p in req.pairs], req.create)
+
+    @app.get("/link")
+    async def link_page():
+        return FileResponse(STATIC / "link.html")
 
     @app.get("/api/history")
     async def api_history():

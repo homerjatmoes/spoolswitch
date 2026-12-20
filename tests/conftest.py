@@ -33,6 +33,9 @@ class World:
         }
         self.spools[6]["archived"] = True
         self.fields = {}
+        self.vendors = {1: {"id": 1, "name": "Polymaker"}, 2: {"id": 2, "name": "eSun"}}
+        self.filaments = {}
+        self.tdfp = Fake3DFP()
         # host -> state
         self.mr = {
             "10.0.0.1": {"connected": True, "loaded": "slot0", "posted": [], "up": True},   # Q2 (qidi)
@@ -48,6 +51,26 @@ class World:
                 raise httpx.ConnectError("down")
             if path == "/api/v1/spool" and req.method == "GET":
                 return httpx.Response(200, json=[s for s in self.spools.values() if not s["archived"]])
+            if path == "/api/v1/spool" and req.method == "POST":
+                b = json.loads(req.content)
+                f = self.filaments[b["filament_id"]]
+                i = max(self.spools) + 1
+                self.spools[i] = {"id": i, "archived": False, "location": b.get("location", ""),
+                                  "remaining_weight": b.get("remaining_weight"), "extra": b.get("extra", {}),
+                                  "filament": {**f, "vendor": self.vendors[f["vendor_id"]]}}
+                return httpx.Response(200, json=self.spools[i])
+            if path == "/api/v1/vendor":
+                if req.method == "GET":
+                    return httpx.Response(200, json=list(self.vendors.values()))
+                i = max(self.vendors) + 1
+                self.vendors[i] = {"id": i, **json.loads(req.content)}
+                return httpx.Response(200, json=self.vendors[i])
+            if path == "/api/v1/filament":
+                if req.method == "GET":
+                    return httpx.Response(200, json=[{**f, "vendor": self.vendors[f["vendor_id"]]} for f in self.filaments.values()])
+                i = len(self.filaments) + 1
+                self.filaments[i] = {"id": i, **json.loads(req.content)}
+                return httpx.Response(200, json=self.filaments[i])
             m = re.fullmatch(r"/api/v1/spool/(\d+)", path)
             if m and req.method == "PATCH":
                 s = self.spools[int(m.group(1))]
@@ -65,6 +88,8 @@ class World:
                 self.fields[m.group(1)] = json.loads(req.content)
                 return httpx.Response(200, json={})
             return httpx.Response(404)
+        if u.host == "3dfilamentprofiles.com":
+            return self.tdfp.handle(req)
         mr = self.mr.get(u.host)
         if not mr:
             raise httpx.ConnectError("no route")
@@ -82,6 +107,82 @@ class World:
             mr["posted"].append(json.loads(req.content)["spool_id"])
             return httpx.Response(200, json={"result": {}})
         return httpx.Response(404)
+
+
+class Fake3DFP:
+    """Follows https://3dfilamentprofiles.com/docs/api: data/deleted/as_of, ordered bulk PATCH with
+    per-item errors, 422 invalid_location, 409 location_conflict for an occupied slot."""
+    KEY = "3dfp_test"
+
+    def __init__(self):
+        self.clock = 0
+        self.spools: dict[str, dict] = {}
+        self.deleted: list[tuple[str, str]] = []
+        self.locations = {"q2 1", "q2 2", "q2 3", "q2 4", "den a", "den b", "den c", "den d", "drawer 2"}
+        self.slot_locations = {l for l in self.locations if l != "drawer 2"}  # hold one spool each
+        self.calls = []
+
+    def now(self):
+        self.clock += 1
+        return f"2026-12-19T00:00:{self.clock:05d}Z"
+
+    def add(self, code, brand, material, color, rgb, remaining=750, location=None, external_id=None, mtype="Basic"):
+        self.spools[code] = {"short_code": code, "brand": brand, "material": material, "material_type": mtype,
+                             "color": color, "rgb": rgb, "location": location or "Shelf", "remaining_grams": remaining,
+                             "external_id": external_id, "other_tag_ids": [], "filament_id": 100,
+                             "updated_at": self.now()}
+
+    def touch(self, code, **kw):
+        self.spools[code].update(kw, updated_at=self.now())
+
+    def delete(self, code):
+        del self.spools[code]
+        self.deleted.append((code, self.now()))
+
+    def handle(self, req):
+        path = req.url.path.removeprefix("/api/v1")
+        self.calls.append((req.method, path))
+        if req.headers.get("authorization") != f"Bearer {self.KEY}":
+            return httpx.Response(401, json={"error": {"code": "invalid_key", "message": "bad key"}})
+        if path == "/my/spools" and req.method == "GET":
+            since = req.url.params.get("updated_since")
+            data = [s for s in self.spools.values() if not since or s["updated_at"] > since]
+            body = {"data": data, "as_of": self.now()}
+            if since:
+                body["deleted"] = [c for c, t in self.deleted if t > since]
+            return httpx.Response(200, json=body)
+        if path.startswith("/my/spools/") and req.method == "GET":
+            s = self.spools.get(path.split("/")[-1].upper())
+            return httpx.Response(200, json={"data": s}) if s else httpx.Response(404, json={"error": {"code": "not_found"}})
+        if path == "/my/spools" and req.method == "PATCH":
+            body = json.loads(req.content)
+            body = body if isinstance(body, list) else [body]
+            assert len(body) <= 50
+            out = []
+            for u in body:
+                out.append(self._apply(u))
+            return httpx.Response(200, json={"data": out})
+        return httpx.Response(404, json={"error": {"code": "not_found"}})
+
+    def _apply(self, u):
+        s = self.spools.get(u["short_code"])
+        if not s:
+            return {"short_code": u["short_code"], "error": {"code": "not_found"}}
+        if "location" in u:
+            loc = u["location"]
+            if loc is not None:
+                key = loc.strip().lower()
+                if key not in self.locations:
+                    return {"short_code": s["short_code"], "error": {"code": "invalid_location", "message": loc}}
+                if key in self.slot_locations and any(
+                        o is not s and (o["location"] or "").lower() == key for o in self.spools.values()):
+                    return {"short_code": s["short_code"], "error": {"code": "location_conflict", "message": "occupied"}}
+            s["location"] = loc if loc is not None else "Shelf"
+        for k in ("remaining_grams", "external_id"):
+            if k in u:
+                s[k] = u[k]
+        s["updated_at"] = self.now()
+        return {"short_code": s["short_code"], "remaining_grams": s["remaining_grams"], "location": s["location"]}
 
 
 @pytest.fixture

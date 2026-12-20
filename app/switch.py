@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Awaitable, Callable
 from pathlib import Path
 
 import httpx
@@ -71,6 +72,7 @@ class Switcher:
     spoolman: Spoolman
     watcher: Watcher | None
     history: History
+    on_moves: Callable[[list[dict]], Awaitable[None]] | None = None
 
     # ---- helpers ----------------------------------------------------------------
     def _park_for(self, incoming: dict | None) -> str:
@@ -94,9 +96,18 @@ class Switcher:
         for name in {s[0] for s in slots}:
             await self.watcher.sync_printer(self.slotmap.printer(name))
 
+    async def _mirror(self, moves: list[dict]) -> None:
+        if self.on_moves and moves:
+            try:
+                await self.on_moves(moves)
+            except Exception:  # 3DFP trouble must never break a switch
+                import logging
+                logging.getLogger("spoolswitch").exception("mirroring moves failed")
+
     async def _apply(self, kind: str, summary: str, changes: list[dict], touched: set[Slot]) -> dict:
         hid = self.history.add(kind, summary, changes)
         await self._resync(touched)
+        await self._mirror(changes)
         return {"ok": True, "summary": summary, "history_id": hid, "changes": changes}
 
     # ---- actions ----------------------------------------------------------------
@@ -166,18 +177,20 @@ class Switcher:
             raise SwitchError("already undone", 409)
         spools = {s["id"]: s for s in await self.spoolman.spools()}
         touched: set[Slot] = set()
-        skipped = []
+        skipped, moves = [], []
         for ch in reversed(entry["changes"]):
             cur = spools.get(ch["spool_id"])
             if cur is None or (cur.get("location") or "") != ch["new"]:
                 skipped.append(ch["spool_id"])  # moved again since; don't clobber
                 continue
             await self.spoolman.set_location(ch["spool_id"], ch["old"])
+            moves.append({"spool_id": ch["spool_id"], "new": ch["old"]})
             for loc in (ch["old"], ch["new"]):
                 if s := self.slotmap.resolve(loc):
                     touched.add(s)
         self.history.mark_undone(history_id)
         await self._resync(touched)
+        await self._mirror(moves)
         msg = f"undid: {entry['summary']}"
         if skipped:
             msg += f" (left spools {skipped} alone: moved since)"

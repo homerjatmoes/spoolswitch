@@ -1,0 +1,496 @@
+"""Stage 2: keep Spoolman and 3D Filament Profiles in step.
+
+Link key: Spoolman extra field `tdfp_code` = 3DFP short_code; 3DFP external_id = "spoolman:<id>".
+Ownership:
+- New spools start in 3DFP; the poll creates them in Spoolman.
+- Remaining weight: Spoolman (printer-measured) -> 3DFP as absolute remaining_grams.
+- Location: written to both. Switches push at once; a 3DFP-side move (Quick Scan) comes back on the poll;
+  a Spoolman-side edit is pushed by the reconcile that follows each poll.
+- Deleted in 3DFP -> archived in Spoolman.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+
+from .config import Settings, norm
+from .spoolman import (Spoolman, archive_spool, create_spool, extra_value, find_or_create_filament,
+                       find_or_create_vendor, spool_label)
+from .tdfp import Tdfp, TdfpError, error_text
+
+log = logging.getLogger("spoolswitch.sync")
+SHELF = "shelf"  # 3DFP's name for "no location"
+
+
+def ext_id(spool_id: int) -> str:
+    return f"spoolman:{spool_id}"
+
+
+def parse_ext(v: str | None) -> int | None:
+    if v and v.startswith("spoolman:") and v[9:].isdigit():
+        return int(v[9:])
+    return None
+
+
+def to_tdfp_location(loc: str | None) -> str | None:
+    """Spoolman text -> 3DFP location (None clears it, which 3DFP shows as 'Shelf')."""
+    loc = (loc or "").strip()
+    return None if not loc or loc.lower() == SHELF else loc
+
+
+def from_tdfp_location(loc: str | None) -> str:
+    loc = (loc or "").strip()
+    return "Shelf" if not loc or loc.lower() == SHELF else loc
+
+
+def same_location(a: str | None, b: str | None) -> bool:
+    return (to_tdfp_location(a) or "").lower() == (to_tdfp_location(b) or "").lower()
+
+
+# ---- colour / matching -----------------------------------------------------------------
+def _hex_rgb(h: str | None):
+    h = (h or "").split(",")[0].strip().lstrip("#")
+    if len(h) != 6:
+        return None
+    try:
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return None
+
+
+def _lab(rgb):
+    def lin(c):
+        c /= 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (lin(c) for c in rgb)
+    x = (r * .4124 + g * .3576 + b * .1805) / .95047
+    y = r * .2126 + g * .7152 + b * .0722
+    z = (r * .0193 + g * .1192 + b * .9505) / 1.08883
+    f = lambda t: t ** (1 / 3) if t > 0.008856 else 7.787 * t + 16 / 116
+    fx, fy, fz = f(x), f(y), f(z)
+    return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+
+
+def delta_e(a: str | None, b: str | None) -> float | None:
+    ra, rb = _hex_rgb(a), _hex_rgb(b)
+    if not ra or not rb:
+        return None
+    return math.dist(_lab(ra), _lab(rb))
+
+
+def match_score(t: dict, s: dict, tolerance: float) -> float:
+    """Higher is better; 0 = no match. t = 3DFP spool, s = Spoolman spool."""
+    f = s.get("filament") or {}
+    vendor = norm((f.get("vendor") or {}).get("name"))
+    brand = norm(t.get("brand") or t.get("brand_name"))
+    if not brand or not vendor or (brand not in vendor and vendor not in brand):
+        return 0
+    mat_t, mat_s = norm(t.get("material")), norm(f.get("material"))
+    if not mat_t or not mat_s or not (mat_t.startswith(mat_s) or mat_s.startswith(mat_t)):
+        return 0
+    score = 4.0
+    de = delta_e(t.get("rgb"), f.get("color_hex"))
+    name_hit = norm(t.get("color")) and norm(t.get("color")) in norm(f.get("name"))
+    if de is not None:
+        if de > tolerance and not name_hit:
+            return 0
+        score += 3 * max(0.0, 1 - de / max(tolerance, 1))
+    elif not name_hit:
+        return 0
+    if name_hit:
+        score += 1
+    rt, rs = t.get("remaining_grams"), s.get("remaining_weight")
+    if rt is not None and rs is not None:
+        score += max(0.0, 1 - abs(float(rt) - float(rs)) / 300)  # tells duplicates apart
+    if same_location(t.get("location"), s.get("location")):
+        score += 0.5
+    return score
+
+
+# ---- persisted state -------------------------------------------------------------------
+class SyncDB:
+    def __init__(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.executescript(
+            "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);"
+            "CREATE TABLE IF NOT EXISTS tdfp_cache (code TEXT PRIMARY KEY, data TEXT);")
+        self.db.commit()
+
+    def get(self, k: str, default=None):
+        row = self.db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def set(self, k: str, v) -> None:
+        self.db.execute("INSERT OR REPLACE INTO kv (k, v) VALUES (?,?)", (k, json.dumps(v)))
+        self.db.commit()
+
+    def cache_put(self, spools: list[dict]) -> None:
+        self.db.executemany("INSERT OR REPLACE INTO tdfp_cache (code, data) VALUES (?,?)",
+                            [(s["short_code"].upper(), json.dumps(s)) for s in spools if s.get("short_code")])
+        self.db.commit()
+
+    def cache_update(self, code: str, **fields) -> None:
+        cur = self.cache_get(code)
+        if cur is not None:
+            cur.update(fields)
+            self.cache_put([cur])
+
+    def cache_del(self, codes: list[str]) -> None:
+        self.db.executemany("DELETE FROM tdfp_cache WHERE code=?", [(c.upper(),) for c in codes])
+        self.db.commit()
+
+    def cache_get(self, code: str) -> dict | None:
+        row = self.db.execute("SELECT data FROM tdfp_cache WHERE code=?", (code.upper(),)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def cache_all(self) -> list[dict]:
+        return [json.loads(r[0]) for r in self.db.execute("SELECT data FROM tdfp_cache")]
+
+
+# ---- the engine ------------------------------------------------------------------------
+@dataclass
+class Sync:
+    settings: Settings
+    spoolman: Spoolman
+    tdfp: Tdfp
+    db: SyncDB
+    log_lines: list[dict] = field(default_factory=list)
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _weight_due: float = 0.0
+
+    @property
+    def enabled(self) -> bool:
+        return self.tdfp.enabled
+
+    def note(self, level: str, msg: str) -> None:
+        getattr(log, level)(msg)
+        self.log_lines.insert(0, {"ts": time.time(), "level": level, "msg": msg})
+        del self.log_lines[40:]
+
+    # -- link lookups --------------------------------------------------------------
+    def _code(self, s: dict) -> str | None:
+        c = extra_value(s, self.settings.link_field)
+        return c.upper() if c else None
+
+    def links(self, sm_spools: list[dict]) -> dict[str, dict]:
+        """3DFP code -> Spoolman spool, from the Spoolman extra field and 3DFP external_id."""
+        by_id = {s["id"]: s for s in sm_spools}
+        out = {c: s for s in sm_spools if (c := self._code(s))}
+        for t in self.db.cache_all():
+            sid = parse_ext(t.get("external_id"))
+            code = t["short_code"].upper()
+            if sid in by_id and code not in out:
+                out[code] = by_id[sid]
+        return out
+
+    # -- pushes --------------------------------------------------------------------
+    async def _patch(self, updates: list[dict], what: str) -> list[dict]:
+        if not updates or not self.enabled:
+            return []
+        try:
+            res = await self.tdfp.patch_many(updates)
+        except (TdfpError, httpx.HTTPError) as exc:
+            self.note("warning", f"3DFP {what} failed: {exc}")
+            return []
+        failed = [(r["short_code"], e) for r in res if (e := error_text(r))]
+        for code, e in failed:
+            hint = ""
+            if "invalid_location" in e:
+                hint = " (create this location in 3DFP My Locations)"
+            self.note("warning", f"3DFP {what} {code}: {e}{hint}")
+        ok = len(res) - len(failed)
+        if ok:
+            self.note("info", f"3DFP {what}: {ok} spool(s) updated")
+        for upd, r in zip(updates, res):
+            if not error_text(r):
+                self.db.cache_update(upd["short_code"], **{k: v for k, v in upd.items() if k != "short_code"})
+        return res
+
+    async def push_moves(self, changes: list[dict]) -> None:
+        """changes: [{spool_id, new}] in the order they were applied (parked spools first)."""
+        if not self.enabled or not changes:
+            return
+        try:
+            sm = {s["id"]: s for s in await self.spoolman.spools()}
+        except httpx.HTTPError:
+            return
+        code_of = {s["id"]: c for c, s in self.links(list(sm.values())).items()}
+        updates = [{"short_code": code_of[c["spool_id"]], "location": to_tdfp_location(c["new"])}
+                   for c in changes if c["spool_id"] in code_of]
+        await self._patch(updates, "location")
+
+    async def push_weights(self, sm_spools: list[dict] | None = None) -> None:
+        if not self.enabled or self.settings.tdfp_weight_push == "off":
+            return
+        sm_spools = sm_spools if sm_spools is not None else await self.spoolman.spools()
+        updates = []
+        for code, s in self.links(sm_spools).items():
+            rem = s.get("remaining_weight")
+            cached = self.db.cache_get(code)
+            if rem is None or cached is None:
+                continue
+            grams = max(0, min(10000, round(float(rem))))
+            if cached.get("remaining_grams") != grams:
+                updates.append({"short_code": code, "remaining_grams": grams})
+        await self._patch(updates, "weight")
+        self.db.set("last_weight_push", time.time())
+
+    def print_finished(self, printer: str) -> None:
+        """Called by the watcher when a print ends; weights are pushed shortly after."""
+        if self.enabled and self.settings.tdfp_weight_push == "after_print":
+            self._weight_due = time.time() + 90  # give Moonraker time to report the last usage
+            self.note("info", f"{printer}: print ended, weight push queued")
+
+    # -- poll ----------------------------------------------------------------------
+    async def poll(self) -> None:
+        async with self._lock:
+            await self._poll()
+
+    async def _poll(self) -> None:
+        if not self.enabled:
+            return
+        as_of = self.db.get("as_of")
+        try:
+            res = await self.tdfp.spools(updated_since=as_of)
+        except (TdfpError, httpx.HTTPError) as exc:
+            self.note("warning", f"3DFP poll failed: {exc}")
+            return
+        try:
+            sm_spools = await self.spoolman.spools()
+        except httpx.HTTPError as exc:
+            self.note("warning", f"Spoolman unreachable during sync: {exc}")
+            return
+        first = as_of is None
+        before = {t["short_code"].upper(): t for t in self.db.cache_all()}
+        self.db.cache_put(res["data"])
+        links = self.links(sm_spools)
+        created = moved = archived = 0
+        for t in res["data"]:
+            code = (t.get("short_code") or "").upper()
+            if not code:
+                continue
+            s = links.get(code)
+            if s is None:
+                if not first and self.settings.tdfp_create_in_spoolman and self._linkable(t, links):
+                    if await self._create_from(t):
+                        created += 1
+                continue
+            # 3DFP-side move (e.g. Quick Scan): apply to Spoolman unless it is just our own push echoing.
+            prev = before.get(code)
+            tdfp_moved = prev is None or not same_location(prev.get("location"), t.get("location"))
+            if not first and tdfp_moved and not same_location(t.get("location"), s.get("location")):
+                new = from_tdfp_location(t.get("location"))
+                try:
+                    await self.spoolman.set_location(s["id"], new)
+                    s["location"] = new
+                    moved += 1
+                    self.note("info", f"{code} moved in 3DFP → Spoolman #{s['id']} location '{new}'")
+                except httpx.HTTPError as exc:
+                    self.note("warning", f"Spoolman update for #{s['id']} failed: {exc}")
+        for code in res["deleted"]:
+            code = str(code).upper()
+            s = links.get(code)
+            if s and not s.get("archived"):
+                try:
+                    await archive_spool(self.spoolman, s["id"])
+                    archived += 1
+                    self.note("info", f"{code} deleted in 3DFP → Spoolman #{s['id']} archived")
+                except httpx.HTTPError as exc:
+                    self.note("warning", f"archiving #{s['id']} failed: {exc}")
+        self.db.cache_del([str(c) for c in res["deleted"]])
+        if res.get("as_of"):
+            self.db.set("as_of", res["as_of"])
+        self.db.set("last_poll", time.time())
+        if first:
+            self.note("info", f"3DFP first sync: {len(res['data'])} spools cached")
+        elif created or moved or archived or res["data"]:
+            self.note("info", f"3DFP poll: {len(res['data'])} changed, {created} created, "
+                              f"{moved} moved, {archived} archived")
+        await self._reconcile_locations()
+
+    def _linkable(self, t: dict, links: dict) -> bool:
+        """Only auto-create spools added to 3DFP after the link wizard ran (3DFP has no created date,
+        so 'new' = a code that wasn't in 3DFP when the wizard ran)."""
+        if not self.db.get("linked_at"):
+            return False  # before the wizard, unknown spools may already exist in Spoolman
+        return t["short_code"].upper() not in set(self.db.get("known_codes") or [])
+
+    async def _reconcile_locations(self) -> None:
+        """Push Spoolman-side location edits that 3DFP doesn't have yet."""
+        try:
+            sm_spools = await self.spoolman.spools()
+        except httpx.HTTPError:
+            return
+        updates = []
+        for code, s in self.links(sm_spools).items():
+            cached = self.db.cache_get(code)
+            if cached is not None and not same_location(cached.get("location"), s.get("location")):
+                updates.append({"short_code": code, "location": to_tdfp_location(s.get("location"))})
+        # spools leaving a slot first, so an occupied slot never blocks the move in
+        updates.sort(key=lambda u: u["location"] is not None)
+        await self._patch(updates, "location reconcile")
+
+    async def _create_from(self, t: dict, location: str | None = None) -> dict | None:
+        code = t["short_code"].upper()
+        try:
+            vendor_id = await find_or_create_vendor(self.spoolman, t.get("brand") or t.get("brand_name") or "Unknown")
+            name = " ".join(x for x in (t.get("material_type"), t.get("color")) if x) or t.get("color") or code
+            fil = await find_or_create_filament(self.spoolman, vendor_id, name, t.get("material") or "",
+                                                t.get("rgb"))
+            await self.spoolman.ensure_text_field(self.settings.link_field, "3DFP code")
+            s = await create_spool(self.spoolman, fil, t.get("remaining_grams"),
+                                   location or from_tdfp_location(t.get("location")),
+                                   {self.settings.link_field: code})
+        except httpx.HTTPError as exc:
+            self.note("warning", f"creating {code} in Spoolman failed: {exc}")
+            return None
+        self.note("info", f"3DFP {code} → created Spoolman #{s['id']} ({spool_label(s)})")
+        await self._patch([{"short_code": code, "external_id": ext_id(s["id"])}], "link")
+        return s
+
+    # -- scan of a label we don't know --------------------------------------------
+    async def lookup(self, code: str) -> dict | None:
+        """Unknown 3DFP label scanned: find or create its Spoolman spool now."""
+        if not self.enabled:
+            return None
+        code = code.upper()
+        sm_spools = await self.spoolman.spools()
+        hit = self.links(sm_spools).get(code)
+        if hit:
+            if self._code(hit) != code:  # linked only through 3DFP's external_id: restore our side
+                await self.spoolman.ensure_text_field(self.settings.link_field, "3DFP code")
+                await self.spoolman.set_extra_text(hit["id"], self.settings.link_field, code)
+            return hit
+        try:
+            t = await self.tdfp.spool(code)
+        except (TdfpError, httpx.HTTPError) as exc:
+            self.note("warning", f"3DFP lookup {code} failed: {exc}")
+            return None
+        if not t:
+            return None
+        self.db.cache_put([t])
+        sid = parse_ext(t.get("external_id"))
+        if sid and (s := next((x for x in sm_spools if x["id"] == sid), None)):
+            await self.spoolman.ensure_text_field(self.settings.link_field, "3DFP code")
+            await self.spoolman.set_extra_text(sid, self.settings.link_field, code)
+            return s
+        if self.settings.tdfp_create_in_spoolman and self.db.get("linked_at") \
+                and code not in set(self.db.get("known_codes") or []):
+            return await self._create_from(t)
+        return None
+
+    # -- link wizard ---------------------------------------------------------------
+    async def candidates(self) -> dict:
+        res = await self.tdfp.spools()  # full list (one request)
+        self.db.cache_put(res["data"])
+        if res.get("as_of") and not self.db.get("as_of"):
+            self.db.set("as_of", res["as_of"])
+        sm_spools = await self.spoolman.spools()
+        links = self.links(sm_spools)
+        linked_sm = {s["id"] for s in links.values()}
+        free_t = [t for t in res["data"] if t.get("short_code") and t["short_code"].upper() not in links]
+        free_s = [s for s in sm_spools if s["id"] not in linked_sm]
+        scored = sorted(((match_score(t, s, self.settings.color_tolerance), i, j)
+                         for i, t in enumerate(free_t) for j, s in enumerate(free_s)), reverse=True)
+        used_t, used_s, pairs = set(), set(), []
+        for sc, i, j in scored:
+            if sc <= 0:
+                break
+            if i in used_t or j in used_s:
+                continue
+            used_t.add(i); used_s.add(j)
+            pairs.append({"code": free_t[i]["short_code"].upper(), "spool_id": free_s[j]["id"],
+                          "score": round(sc, 2), "tdfp": _t_summary(free_t[i]), "spoolman": _s_summary(free_s[j])})
+        return {
+            "linked": [{"code": c, "spool_id": s["id"], "spoolman": _s_summary(s),
+                        "tdfp": _t_summary(self.db.cache_get(c) or {"short_code": c})}
+                       for c, s in sorted(links.items(), key=lambda kv: kv[1]["id"])],
+            "pairs": sorted(pairs, key=lambda p: p["score"]),
+            "tdfp_only": [_t_summary(t) for i, t in enumerate(free_t) if i not in used_t],
+            "spoolman_only": [_s_summary(s) for j, s in enumerate(free_s) if j not in used_s],
+        }
+
+    async def apply_links(self, pairs: list[dict], create_codes: list[str]) -> dict:
+        await self.spoolman.ensure_text_field(self.settings.link_field, "3DFP code")
+        sm = {s["id"]: s for s in await self.spoolman.spools()}
+        done, updates = 0, []
+        for p in pairs:
+            code, sid = p["code"].upper(), int(p["spool_id"])
+            if sid not in sm:
+                continue
+            await self.spoolman.set_extra_text(sid, self.settings.link_field, code)
+            updates.append({"short_code": code, "external_id": ext_id(sid)})
+            done += 1
+        await self._patch(updates, "link")
+        created = 0
+        for code in create_codes:
+            t = self.db.cache_get(code)
+            if t and await self._create_from(t):
+                created += 1
+        self.db.set("linked_at", datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+        self.db.set("known_codes", [t["short_code"].upper() for t in self.db.cache_all()])
+        self.note("info", f"link wizard: {done} linked, {created} created in Spoolman")
+        # bring weights and locations in line straight away
+        await self.push_weights()
+        await self._reconcile_locations()
+        return {"linked": done, "created": created}
+
+    # -- scheduler -----------------------------------------------------------------
+    async def run(self) -> None:
+        if not self.enabled:
+            log.info("3DFP sync off (no TDFP_API_KEY)")
+            return
+        poll_every = max(60, self.settings.tdfp_poll_minutes) * 60
+        next_poll = 0.0
+        while True:
+            now = time.time()
+            try:
+                if now >= next_poll:
+                    await self.poll()
+                    next_poll = now + poll_every
+                if self._weight_due and now >= self._weight_due:
+                    self._weight_due = 0
+                    await self.push_weights()
+                last = self.db.get("last_weight_push") or 0
+                if self.settings.tdfp_weight_push != "off" and now - last > 86400:
+                    await self.push_weights()  # daily reconcile
+            except Exception as exc:  # keep the loop alive
+                self.note("error", f"sync loop error: {exc!r}")
+            await asyncio.sleep(30)
+
+    def status(self) -> dict:
+        return {
+            "enabled": self.enabled,
+            "linked_at": self.db.get("linked_at"),
+            "last_poll": self.db.get("last_poll"),
+            "last_weight_push": self.db.get("last_weight_push"),
+            "requests_since_start": self.tdfp.requests,
+            "rate_remaining_this_minute": self.tdfp.rate_remaining,
+            "weight_push": self.settings.tdfp_weight_push,
+            "log": self.log_lines[:15],
+        }
+
+
+def _t_summary(t: dict) -> dict:
+    return {"code": (t.get("short_code") or "").upper(), "brand": t.get("brand") or t.get("brand_name") or "",
+            "material": " ".join(x for x in (t.get("material"), t.get("material_type")) if x),
+            "color": t.get("color") or "", "rgb": (t.get("rgb") or "").split(",")[0],
+            "remaining": t.get("remaining_grams"), "location": from_tdfp_location(t.get("location"))}
+
+
+def _s_summary(s: dict) -> dict:
+    f = s.get("filament") or {}
+    hexv = f.get("color_hex") or ""
+    return {"id": s["id"], "label": spool_label(s), "rgb": f"#{hexv}" if hexv else "",
+            "remaining": round(s["remaining_weight"]) if s.get("remaining_weight") is not None else None,
+            "location": s.get("location") or ""}

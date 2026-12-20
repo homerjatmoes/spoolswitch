@@ -1,0 +1,187 @@
+"""Stage 2: 3DFP link wizard and sync, against the fake 3DFP API."""
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from tests.conftest import Fake3DFP
+
+
+@pytest.fixture
+def tdfp(world):
+    t = world.tdfp
+    # Same spools as Spoolman #1-#5, 3DFP colors slightly off, 3DFP weights differ.
+    t.add("AAA111", "Polymaker", "PETG", "Black", "#020202", 700)           # -> #1 (in Q2 1)
+    t.add("BBB222", "Polymaker", "PETG", "White", "#FDFDFD", 760)           # -> #2
+    t.add("CCC333", "eSUN", "PLA+", "Red", "#F20A0A", 800)                  # -> #3
+    t.add("DDD444", "eSun", "PLA", "Blue", "#0000F0", 790, location="Den C")  # -> #4
+    t.add("EEE555", "Polymaker", "ABS", "Gray", "#8A8A8A", 400)             # -> #5 (weight off: weak)
+    t.add("ZZZ999", "Sunlu", "PETG", "Green", "#00AA00", 1000)              # only in 3DFP
+    return t
+
+
+@pytest.fixture
+def client(settings, http, tdfp):
+    settings.tdfp_api_key = Fake3DFP.KEY
+    with TestClient(create_app(settings, http)) as c:
+        yield c
+
+
+def link_all(client):
+    cand = client.get("/api/link/candidates").json()
+    pairs = [{"code": p["code"], "spool_id": p["spool_id"]} for p in cand["pairs"]]
+    return cand, client.post("/api/link/apply", json={"pairs": pairs, "create": []}).json()
+
+
+def code_of(world, sid):
+    raw = world.spools[sid]["extra"].get("tdfp_code")
+    return json.loads(raw) if raw else None
+
+
+def test_wizard_matches_and_links(client, world, tdfp):
+    cand, res = link_all(client)
+    got = {p["code"]: p["spool_id"] for p in cand["pairs"]}
+    assert got == {"AAA111": 1, "BBB222": 2, "CCC333": 3, "DDD444": 4, "EEE555": 5}
+    assert [t["code"] for t in cand["tdfp_only"]] == ["ZZZ999"] and cand["spoolman_only"] == []
+    assert res == {"linked": 5, "created": 0}
+    assert code_of(world, 3) == "CCC333" and tdfp.spools["CCC333"]["external_id"] == "spoolman:3"
+    # weights: Spoolman is authoritative (800 g each in the fake)
+    assert tdfp.spools["AAA111"]["remaining_grams"] == 800
+    # locations reconciled to Spoolman: Q2 1 / Q2 2; Shelf stays Shelf; Drawer 2 exists
+    assert tdfp.spools["AAA111"]["location"] == "Q2 1" and tdfp.spools["CCC333"]["location"] == "Shelf"
+    assert tdfp.spools["EEE555"]["location"] == "Drawer 2"
+    again = client.get("/api/link/candidates").json()
+    assert again["pairs"] == [] and len(again["linked"]) == 5
+
+
+def test_duplicates_told_apart_by_weight(client, world, tdfp):
+    from tests.conftest import mk_spool
+    world.spools[7] = mk_spool(7, "eSun", "PLA", "Blue", "0000FF", "Shelf", remaining=120)
+    tdfp.add("DUP777", "eSun", "PLA", "Blue", "#0000FF", 130)
+    tdfp.spools["DDD444"]["remaining_grams"] = 790
+    got = {p["code"]: p["spool_id"] for p in client.get("/api/link/candidates").json()["pairs"]}
+    assert got["DUP777"] == 7 and got["DDD444"] == 4
+
+
+def test_switch_pushes_moves_in_safe_order(client, world, tdfp):
+    link_all(client)
+    # spool 3 (CCC333) into Q2 1, where spool 1 (AAA111) sits in both systems
+    r = client.post("/api/switch", json={"slot": "Q2 1", "spool_id": 3}).json()
+    assert r["ok"]
+    assert tdfp.spools["CCC333"]["location"] == "Q2 1" and tdfp.spools["AAA111"]["location"] == "Shelf"
+    # undo moves both back, again without tripping the occupied-slot rule
+    client.post("/api/undo", json={"history_id": r["history_id"]})
+    assert tdfp.spools["AAA111"]["location"] == "Q2 1" and tdfp.spools["CCC333"]["location"] == "Shelf"
+    st = client.get("/api/sync").json()
+    assert not [l for l in st["log"] if "conflict" in l["msg"]]
+
+
+def test_unknown_location_is_reported_not_fatal(client, world, tdfp):
+    link_all(client)
+    r = client.post("/api/switch", json={"slot": "Q2 4", "spool_id": 3})
+    assert r.status_code == 200 and world.spools[3]["location"] == "Q2 4"
+    tdfp.locations.discard("den a")
+    client.post("/api/switch", json={"slot": "Den A", "spool_id": 2})
+    log = " ".join(l["msg"] for l in client.get("/api/sync").json()["log"])
+    assert "invalid_location" in log and "My Locations" in log
+    assert world.spools[2]["location"] == "Den A"  # Spoolman/printers still switched
+
+
+def test_poll_applies_3dfp_moves_but_ignores_own_echo(client, world, tdfp):
+    link_all(client)
+    client.post("/api/sync/poll")                      # sees our own pushes come back
+    assert world.spools[1]["location"] == "Q2 1"       # unchanged by the echo
+    tdfp.touch("CCC333", location="Drawer 2")          # moved with 3DFP Quick Scan
+    client.post("/api/sync/poll")
+    assert world.spools[3]["location"] == "Drawer 2"
+    tdfp.touch("BBB222", remaining_grams=10)           # weight edits in 3DFP don't win
+    client.post("/api/sync/poll")
+    assert world.spools[2]["remaining_weight"] == 800
+
+
+def test_spoolman_side_edit_is_pushed_on_poll(client, world, tdfp):
+    link_all(client)
+    world.spools[5]["location"] = "Shelf"              # edited in Spoolman's own UI
+    client.post("/api/sync/poll")
+    assert tdfp.spools["EEE555"]["location"] == "Shelf"
+
+
+def test_new_3dfp_spool_created_in_spoolman(client, world, tdfp):
+    link_all(client)
+    client.post("/api/sync/poll")
+    assert not any(code_of(world, i) == "ZZZ999" for i in world.spools)   # pre-existing: not auto-created
+    tdfp.add("NEW123", "Sunlu", "PLA", "Matte Orange", "#FF7F3F", 1000, location="Q2 3")
+    client.post("/api/sync/poll")
+    new = next(s for s in world.spools.values() if code_of(world, s["id"]) == "NEW123")
+    assert new["location"] == "Q2 3" and new["remaining_weight"] == 1000
+    assert new["filament"]["vendor"]["name"] == "Sunlu" and new["filament"]["color_hex"] == "FF7F3F"
+    assert new["filament"]["density"] == 1.24
+    assert tdfp.spools["NEW123"]["external_id"] == f"spoolman:{new['id']}"
+    n = len(world.spools)
+    client.post("/api/sync/poll")
+    assert len(world.spools) == n                        # not created twice
+
+
+def test_deleted_in_3dfp_archives(client, world, tdfp):
+    link_all(client)
+    client.post("/api/sync/poll")
+    tdfp.delete("EEE555")
+    client.post("/api/sync/poll")
+    assert world.spools[5]["archived"] is True
+
+
+def test_scan_unknown_label_links_or_creates(client, world, tdfp):
+    link_all(client)
+    # label of a 3DFP spool that already points at Spoolman #3 by external_id, but the extra field got lost
+    world.spools[3]["extra"] = {}
+    r = client.post("/api/resolve", json={"text": "https://3dfilamentprofiles.com/my/spool/ccc333"}).json()
+    assert r["kind"] == "spool" and r["spool_id"] == 3 and code_of(world, 3) == "CCC333"
+    # brand-new spool added in 3DFP and scanned before the poll ran
+    tdfp.add("FRESH1", "Elegoo", "PETG", "Clear", "#EEEEEE", 1000)
+    r = client.post("/api/resolve", json={"text": "https://3dfilamentprofiles.com/my/spool/FRESH1"}).json()
+    assert r["kind"] == "spool" and code_of(world, r["spool_id"]) == "FRESH1"
+
+
+def test_weight_push_only_sends_changes(client, world, tdfp):
+    link_all(client)
+    tdfp.calls.clear()
+    client.post("/api/sync/weights")
+    assert ("PATCH", "/my/spools") not in tdfp.calls     # nothing changed
+    world.spools[1]["remaining_weight"] = 612.4
+    client.post("/api/sync/weights")
+    assert tdfp.spools["AAA111"]["remaining_grams"] == 612
+    assert tdfp.calls.count(("PATCH", "/my/spools")) == 1
+
+
+@pytest.mark.asyncio
+async def test_print_end_queues_weight_push(settings, http, world, tdfp):
+    from app.slots import SlotMap
+    from app.spoolman import Spoolman
+    from app.sync import Sync, SyncDB
+    from app.tdfp import Tdfp
+    from app.watcher import Watcher
+    settings.tdfp_api_key = Fake3DFP.KEY
+    sync = Sync(settings, Spoolman(http, settings.spoolman_url), Tdfp(http, Fake3DFP.KEY), SyncDB(settings.data_dir / "x.db"))
+    w = Watcher(settings.printers, SlotMap(settings.printers), sync.spoolman, http)
+    w.on_print_end = sync.print_finished
+    w._track_print(settings.printers[0], "printing")
+    assert not sync._weight_due
+    w._track_print(settings.printers[0], "complete")
+    assert sync._weight_due > 0
+
+
+def test_without_key(settings, http):
+    settings.tdfp_api_key = ""
+    with TestClient(create_app(settings, http)) as c:
+        assert c.get("/api/sync").json()["enabled"] is False
+        assert c.get("/api/link/candidates").status_code == 400
+        assert c.post("/api/switch", json={"slot": "Q2 3", "spool_id": 5}).json()["ok"]
+        assert c.get("/link").status_code == 200
+
+
+def test_bad_key_is_reported(settings, http, tdfp):
+    settings.tdfp_api_key = "3dfp_wrong"
+    with TestClient(create_app(settings, http)) as c:
+        r = c.get("/api/link/candidates")
+        assert r.status_code == 502 and "invalid_key" in r.json()["detail"]
