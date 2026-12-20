@@ -3,7 +3,8 @@
 Link key: Spoolman extra field `tdfp_code` = 3DFP short_code; 3DFP external_id = "spoolman:<id>".
 Ownership:
 - New spools start in 3DFP; the poll creates them in Spoolman.
-- Remaining weight: Spoolman (printer-measured) -> 3DFP as absolute remaining_grams.
+- Remaining weight: Spoolman (printer-measured) -> 3DFP as absolute remaining_grams after prints;
+  a weight edited in 3DFP (spool weighed) is copied to Spoolman on the next poll.
 - Location: written to both. Switches push at once; a 3DFP-side move (Quick Scan) comes back on the poll;
   a Spoolman-side edit is pushed by the reconcile that follows each poll.
 - Deleted in 3DFP -> archived in Spoolman.
@@ -423,7 +424,7 @@ class Sync:
         self.db.cache_put(res["data"])
         self._relearn()
         links = self.links(sm_spools)
-        created = moved = archived = 0
+        created = moved = archived = reweighed = 0
         for t in res["data"]:
             code = (t.get("short_code") or "").upper()
             if not code:
@@ -446,6 +447,20 @@ class Sync:
                     self.note("info", f"{code} moved in 3DFP → Spoolman #{s['id']} location '{new}'")
                 except httpx.HTTPError as exc:
                     self.note("warning", f"Spoolman update for #{s['id']} failed: {exc}")
+            # Weight edited in 3DFP (someone weighed the spool): copy it to Spoolman. Our own pushes
+            # are already in the cache, so they don't count as a change here.
+            new_g = t.get("remaining_grams")
+            cur = s.get("remaining_weight")
+            if (not first and prev is not None and new_g is not None
+                    and new_g != prev.get("remaining_grams")
+                    and (cur is None or round(float(cur)) != new_g)):
+                try:
+                    await self.spoolman.patch(s["id"], {"remaining_weight": float(new_g)})
+                    s["remaining_weight"] = float(new_g)
+                    reweighed += 1
+                    self.note("info", f"{code} weight set to {new_g} g in 3DFP → Spoolman #{s['id']}")
+                except httpx.HTTPError as exc:
+                    self.note("warning", f"Spoolman weight for #{s['id']} failed: {exc}")
         for code in res["deleted"]:
             code = str(code).upper()
             s = links.get(code)
@@ -462,9 +477,9 @@ class Sync:
         self.db.set("last_poll", time.time())
         if first:
             self.note("info", f"3DFP first sync: {len(res['data'])} spools cached")
-        elif created or moved or archived or res["data"]:
+        elif created or moved or archived or reweighed or res["data"]:
             self.note("info", f"3DFP poll: {len(res['data'])} changed, {created} created, "
-                              f"{moved} moved, {archived} archived")
+                              f"{moved} moved, {reweighed} reweighed, {archived} archived")
         await self._reconcile_locations()
 
     def _linkable(self, t: dict, links: dict) -> bool:

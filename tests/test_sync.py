@@ -99,9 +99,15 @@ def test_poll_applies_3dfp_moves_but_ignores_own_echo(client, world, tdfp):
     tdfp.touch("CCC333", location="SPARKX i7 -Den CFS Lite Slot 1")   # Quick Scan into a slot
     client.post("/api/sync/poll")
     assert world.spools[3]["location"] == "Den A"      # stored in SpoolSwitch's own slot text
-    tdfp.touch("BBB222", remaining_grams=10)           # weight edits in 3DFP don't win
+    tdfp.touch("BBB222", remaining_grams=612)          # spool weighed, corrected in 3DFP
     client.post("/api/sync/poll")
-    assert world.spools[2]["remaining_weight"] == 800
+    assert world.spools[2]["remaining_weight"] == 612
+    client.post("/api/sync/weights")                   # and it isn't pushed back over
+    assert tdfp.spools["BBB222"]["remaining_grams"] == 612
+    world.spools[2]["remaining_weight"] = 590.2        # printer uses some: Spoolman -> 3DFP again
+    client.post("/api/sync/weights")
+    client.post("/api/sync/poll")                      # our own push echoing back changes nothing
+    assert tdfp.spools["BBB222"]["remaining_grams"] == 590 and world.spools[2]["remaining_weight"] == 590.2
 
 
 def test_spoolman_side_edit_is_pushed_on_poll(client, world, tdfp):
