@@ -7,7 +7,7 @@ Ownership:
   a weight edited in 3DFP (spool weighed) is copied to Spoolman on the next poll.
 - Location: written to both. Switches push at once; a 3DFP-side move (Quick Scan) comes back on the poll;
   a Spoolman-side edit is pushed by the reconcile that follows each poll.
-- Deleted in 3DFP -> archived in Spoolman.
+- Deleted in 3DFP -> archived in Spoolman; archived in Spoolman -> 0 g in 3DFP (its Empty location).
 """
 from __future__ import annotations
 
@@ -507,9 +507,29 @@ class Sync:
                 if ok:
                     updates.append({"short_code": code, "location": val})
         await self._patch(ext, "link repair")
+        await self._empty_archived()
         # spools leaving a slot first, so an occupied slot never blocks the move in
         updates.sort(key=lambda u: u["location"] is not None)
         await self._patch(updates, "location reconcile")
+
+    async def _empty_archived(self) -> None:
+        """A linked spool archived in Spoolman is used up: set it to 0 g in 3DFP, which moves it to
+        3DFP's Empty location (per the user's empty-spool preference there)."""
+        try:
+            archived = await self.spoolman.archived_spools()
+        except httpx.HTTPError:
+            return
+        updates = []
+        for s in archived:
+            code = self._code(s)
+            if not code:  # linked only through 3DFP's external_id
+                code = next((t["short_code"] for t in self.db.cache_all()
+                             if parse_ext(t.get("external_id")) == s["id"]), None)
+            cached = self.db.cache_get(code) if code else None
+            if cached and cached.get("remaining_grams") not in (0, None):
+                updates.append({"short_code": code, "remaining_grams": 0})
+        if updates:
+            await self._patch(updates, "archived in Spoolman → emptied")
 
     async def _create_from(self, t: dict, location: str | None = None) -> dict | None:
         code = t["short_code"].upper()

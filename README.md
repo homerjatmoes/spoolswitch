@@ -52,6 +52,7 @@ What stays in step after that:
 | Remaining weight | Spoolman → 3DFP (absolute grams); a weight you correct in 3DFP → Spoolman | push ~90 s after each print ends, plus daily; 3DFP corrections at the next poll |
 | New spools | 3DFP → Spoolman (vendor/filament created if missing) | next poll, or at once when you scan the new label |
 | Deleted in 3DFP | Spoolman spool archived | next poll |
+| Archived in Spoolman | set to 0 g in 3DFP (3DFP then moves it to Empty) | next poll |
 
 Spools already in 3DFP when you ran the wizard are never auto-created; link them in the wizard.
 Request use: one call per poll plus one per batch of up to 50 changes (switch, weights). At the default

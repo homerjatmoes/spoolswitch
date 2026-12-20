@@ -50,6 +50,8 @@ class World:
             if self.sm_down:
                 raise httpx.ConnectError("down")
             if path == "/api/v1/spool" and req.method == "GET":
+                if u.params.get("allow_archived") == "true":
+                    return httpx.Response(200, json=list(self.spools.values()))
                 return httpx.Response(200, json=[s for s in self.spools.values() if not s["archived"]])
             if path == "/api/v1/spool" and req.method == "POST":
                 b = json.loads(req.content)

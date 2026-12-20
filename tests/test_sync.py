@@ -295,3 +295,18 @@ def test_old_uppercased_link_is_repaired(client, world, tdfp):
     tdfp.spools["eEe5x5"]["external_id"] = None
     client.post("/api/sync/poll")
     assert tdfp.spools["eEe5x5"]["external_id"] == "spoolman:5"
+
+
+def test_archived_in_spoolman_empties_in_3dfp(client, world, tdfp):
+    link_all(client)
+    world.spools[1]["archived"] = True          # used up and archived in Spoolman
+    client.post("/api/sync/poll")
+    assert tdfp.spools["AAA111"]["remaining_grams"] == 0
+    tdfp.calls.clear()
+    client.post("/api/sync/poll")               # sent once, not every sync
+    assert ("PATCH", "/my/spools") not in tdfp.calls
+    assert tdfp.spools["BBB222"]["remaining_grams"] == 800   # others untouched
+    # an archived spool that was never linked is left alone
+    world.spools[6]["archived"] = True
+    client.post("/api/sync/poll")
+    assert not [l for l in client.get("/api/sync").json()["log"] if "failed" in l["msg"]]

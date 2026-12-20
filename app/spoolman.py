@@ -56,6 +56,11 @@ class Spoolman:
         r.raise_for_status()
         return r.json()
 
+    async def archived_spools(self) -> list[dict]:
+        r = await self.http.get(f"{self.api}/spool", params={"allow_archived": "true"})
+        r.raise_for_status()
+        return [s for s in r.json() if s.get("archived")]
+
     async def patch(self, spool_id: int, body: dict[str, Any]) -> dict:
         r = await self.http.patch(f"{self.api}/spool/{spool_id}", json=body)
         r.raise_for_status()
