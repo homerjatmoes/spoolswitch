@@ -145,6 +145,31 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         out.sort(key=lambda i: (i["in_slot"], i["label"].lower()))
         return out
 
+    @app.get("/api/export/spools")
+    async def api_export_spools():
+        """Read-only list of active spools for other tools (the Thingport filament shelf). Stable fields only."""
+        out = []
+        for s in await _spools():
+            f = s.get("filament") or {}
+            hexes = [h.strip().lstrip("#") for h in (f.get("multi_color_hexes") or "").split(",") if h.strip()]
+            if not hexes and f.get("color_hex"):
+                hexes = [f["color_hex"].lstrip("#")]
+            rem = s.get("remaining_weight")
+            init = s.get("initial_weight") or f.get("weight")
+            out.append({
+                "id": s["id"],
+                "brand": ((f.get("vendor") or {}).get("name") or "").strip(),
+                "material": (f.get("material") or "").strip(),
+                "name": (f.get("name") or "").strip(),
+                "colors": [f"#{h.upper()}" for h in hexes],
+                "remaining_g": round(rem) if rem is not None else None,
+                "initial_g": round(init) if init else None,
+                "location": s.get("location") or "",
+                "code": extra_value(s, settings.link_field),
+            })
+        out.sort(key=lambda i: i["id"])
+        return {"source": "spoolswitch", "version": 1, "spools": out}
+
     @app.post("/api/resolve")
     async def api_resolve(req: ScanReq):
         res = parse_scan(req.text, state["slotmap"])

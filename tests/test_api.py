@@ -133,3 +133,13 @@ def test_labels_and_pages(client):
     assert client.get("/favicon.ico").status_code == 200
     assert client.get("/static/manifest.webmanifest").json()["name"] == "SpoolSwitch"
     assert 'rel="manifest"' in client.get("/").text
+
+
+def test_export_spools(client):
+    r = client.get("/api/export/spools").json()
+    assert r["source"] == "spoolswitch" and r["version"] == 1
+    ids = [s["id"] for s in r["spools"]]
+    assert ids == sorted(ids) and set(ids) == {1, 2, 3, 4, 5}       # archived left out
+    s1 = r["spools"][0]
+    assert set(s1) == {"id", "brand", "material", "name", "colors", "remaining_g", "initial_g", "location", "code"}
+    assert s1["brand"] and s1["material"] and s1["colors"][0].startswith("#") and s1["location"] == "Q2 1"

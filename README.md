@@ -67,3 +67,9 @@ Request use: one call per poll plus one per batch of up to 50 changes (switch, w
 ## Dev
 `pip install -r requirements-dev.txt && pytest` (fake Spoolman + Moonraker, no network).
 `CONFIG_FILE=./config.yaml DATA_DIR=./data python -m app.main`
+
+## Read-only export for other tools
+
+`GET /api/export/spools` lists the active (not archived) Spoolman spools as
+`{"source": "spoolswitch", "version": 1, "spools": [{id, brand, material, name, colors, remaining_g, initial_g, location, code}]}`.
+It changes nothing. The Thingport tool [thingport-spoolswitch-shelf](https://github.com/homerjatmoes/thingport-spoolswitch-shelf) syncs its shelf from it.
