@@ -43,6 +43,14 @@ def test_parse_scan(printers):
     assert parse_scan("Q2 3", sm)["kind"] == "slot"
     assert parse_scan("181", sm) == {"kind": "spool", "spool_id": 181}
     assert parse_scan("0850000000000", sm)["kind"] == "unknown"  # EAN, not a spool id
+    # 3DFP links are recognized before slot links, in several shapes
+    assert parse_scan("https://3dfilamentprofiles.com/s/IzD4tMcfU", sm) == {"kind": "tdfp", "code": "IzD4tMcfU"}
+    assert parse_scan("3dfilamentprofiles.com/my/spools/IzD4tMcfU/edit", sm)["code"] == "IzD4tMcfU"
+    assert parse_scan("https://www.3dfilamentprofiles.com/filaments/details/4521", sm) == \
+        {"kind": "tdfp_filament", "filament_id": 4521}
+    assert parse_scan("https://3dfilamentprofiles.com/my/spool/AB12cd?ref=label", sm)["code"] == "AB12cd"
+    assert parse_scan("IZD4TMCFU", sm) == {"kind": "tdfp", "code": "IZD4TMCFU"}
+    assert parse_scan("https://3dfilamentprofiles.com/", sm)["kind"] == "unknown"
 
 
 def test_parsers():

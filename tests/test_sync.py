@@ -310,3 +310,15 @@ def test_archived_in_spoolman_empties_in_3dfp(client, world, tdfp):
     world.spools[6]["archived"] = True
     client.post("/api/sync/poll")
     assert not [l for l in client.get("/api/sync").json()["log"] if "failed" in l["msg"]]
+
+
+def test_filament_swatch_label(client, world, tdfp):
+    link_all(client)
+    tdfp.spools["CCC333"]["filament_id"] = 4521
+    client.post("/api/sync/poll")
+    r = client.post("/api/resolve", json={"text": "https://3dfilamentprofiles.com/filaments/details/4521"}).json()
+    assert r["kind"] == "spool" and r["spool_id"] == 3          # only one spool of that filament
+    r = client.post("/api/resolve", json={"text": "https://3dfilamentprofiles.com/filaments/details/100"}).json()
+    assert r["kind"] == "choose" and len(r["spools"]) == 4     # several: user picks
+    r = client.post("/api/resolve", json={"text": "https://3dfilamentprofiles.com/filaments/details/9"}).json()
+    assert r["kind"] == "unknown" and "swatch" in r["error"]

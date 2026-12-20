@@ -159,6 +159,21 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                 res = {"kind": "spool", "spool_id": hit["id"], "via": "3dfp", "code": res["code"]}
             else:
                 res["linked"] = False
+        if res["kind"] == "tdfp_filament":
+            sync = state["sync"]
+            spools = await _spools()
+            links = sync.links(spools) if sync.enabled else {}
+            fid = res["filament_id"]
+            hits = [s for code, s in links.items()
+                    if (sync.db.cache_get(code) or {}).get("filament_id") == fid]
+            if len(hits) == 1:
+                res = {"kind": "spool", "spool_id": hits[0]["id"], "via": "3dfp-filament"}
+            elif hits:
+                return {"kind": "choose", "spools": [summarize(s) for s in hits],
+                        "message": f"{len(hits)} spools of this filament: pick one"}
+            else:
+                return {"kind": "unknown", "error": "That's a 3DFP filament (swatch) label with no linked spool. "
+                                                    "Scan the spool's own label, or pick it from the list."}
         if res["kind"] == "spool":
             spools = await _spools()
             hit = next((s for s in spools if s["id"] == res["spool_id"]), None)

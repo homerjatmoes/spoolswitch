@@ -78,6 +78,25 @@ _SPOOLMAN_QR = re.compile(r"web\+spoolman:s-(\d+)", re.I)
 _SLOT_URL = re.compile(r"/s/([^/?#\s]+)")
 _SLOT_URI = re.compile(r"^spoolswitch:slot:(.+)$", re.I)
 _TDFP = re.compile(r"/my/spools?/([A-Za-z0-9_-]+)", re.I)
+_TDFP_HOST = re.compile(r"^(?:https?://)?(?:www\.)?3dfilamentprofiles\.com(/[^\s]*)?$", re.I)
+_TDFP_FILAMENT = re.compile(r"/filaments?/(?:details/)?(\d+)", re.I)
+_BARE_CODE = re.compile(r"^[A-Za-z0-9]{6,12}$")
+_SKIP_SEG = {"my", "spool", "spools", "edit", "label", "s", "details", "filament", "filaments", "location", "locations"}
+
+
+def _parse_tdfp_url(t: str) -> dict | None:
+    m = _TDFP_HOST.match(t)
+    if not m:
+        return None
+    path = (m.group(1) or "/").split("?")[0].split("#")[0]
+    if f := _TDFP_FILAMENT.search(path):
+        return {"kind": "tdfp_filament", "filament_id": int(f.group(1))}
+    if s := _TDFP.search(path):
+        return {"kind": "tdfp", "code": s.group(1)}
+    segs = [x for x in path.split("/") if x and x.lower() not in _SKIP_SEG]
+    if segs and _BARE_CODE.match(segs[-1]):
+        return {"kind": "tdfp", "code": segs[-1]}
+    return {"kind": "unknown", "text": t, "error": "3DFP link not understood: " + t[:80]}
 
 
 def parse_scan(text: str, slotmap: SlotMap) -> dict:
@@ -87,6 +106,8 @@ def parse_scan(text: str, slotmap: SlotMap) -> dict:
         return {"kind": "unknown", "text": t}
     if m := _SPOOLMAN_QR.search(t):
         return {"kind": "spool", "spool_id": int(m.group(1))}
+    if res := _parse_tdfp_url(t):           # before slot URLs: 3DFP links may also contain /s/
+        return res
     for rx in (_SLOT_URI, _SLOT_URL):
         if m := rx.search(t):
             key = m.group(1)
@@ -100,6 +121,8 @@ def parse_scan(text: str, slotmap: SlotMap) -> dict:
         return _slot(slotmap, slot)
     if t.isdigit() and len(t) <= 6:
         return {"kind": "spool", "spool_id": int(t)}
+    if _BARE_CODE.match(t) and any(c.isalpha() for c in t) and any(c.isdigit() for c in t):
+        return {"kind": "tdfp", "code": t}  # a 3DFP code typed by hand, e.g. IZD4TMCFU
     return {"kind": "unknown", "text": t}
 
 
