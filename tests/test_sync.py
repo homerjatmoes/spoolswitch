@@ -48,10 +48,14 @@ def test_wizard_matches_and_links(client, world, tdfp):
     assert code_of(world, 3) == "CCC333" and tdfp.spools["CCC333"]["external_id"] == "spoolman:3"
     # weights: Spoolman is authoritative (800 g each in the fake)
     assert tdfp.spools["AAA111"]["remaining_grams"] == 800
-    # locations reconciled to Spoolman, translated to 3DFP's slot names; Shelf stays Shelf
-    assert tdfp.spools["AAA111"]["location"] == "Q2 AMS Slot 1" and tdfp.spools["CCC333"]["location"] == "Shelf"
-    assert tdfp.spools["DDD444"]["location"] == "SPARKX i7 -Den CFS Lite Slot 3"   # already right, untouched
-    assert tdfp.spools["EEE555"]["location"] == "Drawer 2"
+    # linking changes no locations: a difference doesn't say which side is current
+    assert tdfp.spools["AAA111"]["location"] == "Shelf" and tdfp.spools["EEE555"]["location"] == "Shelf"
+    assert tdfp.spools["DDD444"]["location"] == "SPARKX i7 -Den CFS Lite Slot 3"
+    # the explicit button copies printer slots from Spoolman, translated to 3DFP's slot names
+    r = client.post("/api/sync/push-slots").json()
+    assert r == {"moved_out": 0, "moved_in": 1, "unmapped_printers": []}
+    assert tdfp.spools["AAA111"]["location"] == "Q2 AMS Slot 1"
+    assert tdfp.spools["EEE555"]["location"] == "Shelf"          # shelf differences left alone
     again = client.get("/api/link/candidates").json()
     assert again["pairs"] == [] and len(again["linked"]) == 5
 
@@ -230,6 +234,7 @@ def test_slot_pattern_from_config(settings, http, world, tdfp):
     settings.tdfp_api_key = Fake3DFP.KEY
     with TestClient(create_app(settings, http)) as c:
         link_all(c)
+        c.post("/api/sync/push-slots")
         assert tdfp.spools["DDD444"]["location"] == "SPARKX i7 -Den CFS Lite Slot 3"
 
 
@@ -335,6 +340,7 @@ def test_mapping_survives_empty_slots_and_restart(settings, http, world, tdfp):
         link_all(c)
         st = c.get("/api/sync").json()
         assert all(m["pattern"] for m in st["slot_mapping"])
+        c.post("/api/sync/push-slots")
         assert tdfp.spools["AAA111"]["location"] == "Q2 AMS Slot 1"   # put back from Spoolman
         assert any("link wizard" in l["msg"] for l in st["log"])
     with TestClient(create_app(settings, http)) as c:
@@ -354,3 +360,35 @@ def test_warns_when_3dfp_stores_something_else(client, world, tdfp):
     client.post("/api/switch", json={"slot": "Q2 3", "spool_id": 5})
     log = " ".join(l["msg"] for l in client.get("/api/sync").json()["log"])
     assert "3DFP stored location 'Q2 AMS'" in log and "sent 'Q2 AMS Slot 3'" in log
+
+
+def test_stale_spoolman_location_never_empties_3dfp_slot(client, world, tdfp):
+    """The 2026-12-19 incident: 3DFP had spools in printer slots, Spoolman had older shelf locations.
+    Linking and syncing must not move them out of their 3DFP slots."""
+    tdfp.locations.add("den: shelf 1")
+    tdfp.spools["CCC333"]["location"] = "Q2 AMS Slot 3"     # loaded in 3DFP
+    world.spools[3]["location"] = "Den: Shelf 1"           # Spoolman still says shelf
+    tdfp.spools["EEE555"]["location"] = "Q2 AMS Slot 4"
+    world.spools[5]["location"] = "Shelf"
+    link_all(client)
+    for _ in range(3):
+        client.post("/api/sync/poll")
+        client.post("/api/sync/weights")
+    assert tdfp.spools["CCC333"]["location"] == "Q2 AMS Slot 3"
+    assert tdfp.spools["EEE555"]["location"] == "Q2 AMS Slot 4"
+    # a real change in Spoolman after linking is still sent
+    world.spools[3]["location"] = "Den A"
+    client.post("/api/sync/poll")
+    assert tdfp.spools["CCC333"]["location"] == "SPARKX i7 -Den CFS Lite Slot 1"
+
+
+def test_switch_on_unmapped_printer_is_sent_once_mapped(settings, http, world, tdfp):
+    tdfp.spools["DDD444"]["location"] = "Shelf"            # Den not mapped yet
+    settings.tdfp_api_key = Fake3DFP.KEY
+    with TestClient(create_app(settings, http)) as c:
+        link_all(c)
+        c.post("/api/switch", json={"slot": "Den A", "spool_id": 3})
+        assert tdfp.spools["CCC333"]["location"] == "Shelf"
+        tdfp.touch("BBB222", location="SPARKX i7 -Den CFS Lite Slot 4")   # something loaded there in 3DFP
+        c.post("/api/sync/poll")                            # learns the Den, sends the queued move
+        assert tdfp.spools["CCC333"]["location"] == "SPARKX i7 -Den CFS Lite Slot 1"

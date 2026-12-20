@@ -217,6 +217,10 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         await sync.push_weights()
         return sync.status()
 
+    @app.post("/api/sync/push-slots")
+    async def api_push_slots():
+        return await _need_sync().push_slots()
+
     @app.get("/api/link/candidates")
     async def api_link_candidates():
         sync = _need_sync()

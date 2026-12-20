@@ -392,8 +392,11 @@ class Sync:
                 continue
             ok, val = self.locmap.to_tdfp(c["new"])
             if not ok:
-                self.note("warning", f"no 3DFP slot known for '{c['new']}' yet; {code_of[c['spool_id']]} not moved "
-                                     "in 3DFP (see Slot mapping on /link)")
+                pending = self.db.get("pending") or {}
+                pending[str(c["spool_id"])] = c["new"]
+                self.db.set("pending", pending)
+                self.note("warning", f"no 3DFP slot known for '{c['new']}' yet; {code_of[c['spool_id']]} will be "
+                                     "moved in 3DFP once the printer is mapped (see Slot mapping on /link)")
                 continue
             updates.append({"short_code": code_of[c["spool_id"]], "location": val})
         await self._patch(updates, "location")
@@ -509,28 +512,72 @@ class Sync:
             return False  # before the wizard, unknown spools may already exist in Spoolman
         return t["short_code"].upper() not in set(self.db.get("known_codes") or [])
 
-    async def _reconcile_locations(self) -> None:
-        """Push Spoolman-side location edits that 3DFP doesn't have yet."""
+    async def _reconcile_locations(self, baseline: bool = False) -> None:
+        """Push location changes made on the Spoolman side (edited in Spoolman, or a switch that couldn't
+        be sent at the time). A location that merely *differs* between the two is never "corrected":
+        nothing says which side is current. baseline=True records the current state and sends nothing."""
         try:
             sm_spools = await self.spoolman.spools()
         except httpx.HTTPError:
             return
-        updates, ext = [], []
+        seen = self.db.get("sm_seen") or {}
+        pending = self.db.get("pending") or {}
+        updates, ext, new_seen = [], [], {}
         for code, s in self.links(sm_spools).items():
             cached = self.db.cache_get(code)
+            key, cur = str(s["id"]), s.get("location") or ""
+            new_seen[key] = cur
             if cached is None:
                 continue
             if cached.get("external_id") != ext_id(s["id"]):
                 ext.append({"short_code": code, "external_id": ext_id(s["id"])})
-            if self.locmap.should_write(s.get("location"), cached.get("location")):
-                ok, val = self.locmap.to_tdfp(s.get("location"))
-                if ok:
-                    updates.append({"short_code": code, "location": val})
+            if baseline:
+                continue
+            changed = key in seen and not self.locmap.same(seen[key], cur)
+            if not (changed or key in pending):
+                continue
+            if key in pending and not self.locmap.same(pending[key], cur):
+                pending.pop(key)  # moved again since; the current location is what counts
+                if not changed:
+                    continue
+            if self.locmap.should_write(cur, cached.get("location")):
+                ok, val = self.locmap.to_tdfp(cur)
+                if not ok:
+                    pending[key] = cur
+                    continue
+                updates.append({"short_code": code, "location": val})
+            pending.pop(key, None)
+        self.db.set("sm_seen", new_seen)
+        self.db.set("pending", pending)
         await self._patch(ext, "link repair")
         await self._empty_archived()
         # spools leaving a slot first, so an occupied slot never blocks the move in
         updates.sort(key=lambda u: u["location"] is not None)
-        await self._patch(updates, "location reconcile")
+        await self._patch(updates, "location (changed in Spoolman)")
+
+    async def push_slots(self) -> dict:
+        """User-triggered: make 3DFP's printer slots match Spoolman (which SpoolSwitch keeps current)."""
+        sm_spools = await self.spoolman.spools()
+        outs, ins, unmapped = [], [], set()
+        for code, s in self.links(sm_spools).items():
+            cached = self.db.cache_get(code)
+            if cached is None:
+                continue
+            cur, there = s.get("location") or "", cached.get("location")
+            if self.locmap.same(cur, there):
+                continue
+            in_slot_sm = self.locmap.slotmap.resolve(cur)
+            in_slot_3dfp = self.locmap.canon(there).startswith("slot:")
+            if not in_slot_sm and not in_slot_3dfp:
+                continue  # shelf differences are left alone
+            ok, val = self.locmap.to_tdfp(cur)
+            if not ok:
+                unmapped.add(in_slot_sm[0])
+                continue
+            (ins if in_slot_sm else outs).append({"short_code": code, "location": val})
+        await self._patch(outs + ins, "slots copied from Spoolman")
+        await self._reconcile_locations(baseline=True)
+        return {"moved_out": len(outs), "moved_in": len(ins), "unmapped_printers": sorted(unmapped)}
 
     async def _empty_archived(self) -> None:
         """A linked spool archived in Spoolman is used up: set it to 0 g in 3DFP, which moves it to
@@ -653,9 +700,10 @@ class Sync:
         self.db.set("linked_at", datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
         self.db.set("known_codes", [t["short_code"].upper() for t in self.db.cache_all()])
         self.note("info", f"link wizard: {done} linked, {created} created in Spoolman")
-        # bring weights and locations in line straight away
+        # weights follow Spoolman; locations are NOT pushed here: where the two disagree nothing says
+        # which is current (use "Copy printer slots" on /link deliberately). Record the baseline.
         await self.push_weights()
-        await self._reconcile_locations()
+        await self._reconcile_locations(baseline=True)
         return {"linked": done, "created": created}
 
     # -- scheduler -----------------------------------------------------------------

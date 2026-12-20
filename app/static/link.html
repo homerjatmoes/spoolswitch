@@ -58,6 +58,10 @@ details summary{cursor:pointer;color:var(--dim);font-size:14px;padding:4px 0}
      loaded. A printer without a pattern is never written to 3DFP: load one spool into it in 3DFP, then press Sync now,
      or set <code>tdfp_slot</code> for it in config.yaml.</p>
   <div class="card" id="mapping"></div>
+  <div class="card"><div class="row" style="justify-content:space-between">
+    <span class="hint" style="flex:1;min-width:220px">Make 3DFP's printer slots match Spoolman (what SpoolSwitch shows on the
+      main page). Only slots are touched; shelf locations are left alone.</span>
+    <button id="pushSlotsBtn">Copy printer slots → 3DFP</button></div></div>
 </div>
 
 <div id="wizard" style="display:none">
@@ -161,6 +165,15 @@ $('#applyBtn').onclick = async () => {
   $('#applyBtn').disabled = true; $('#applyBtn').textContent = 'Linking…';
   try { const r = await api("/api/link/apply", selection()); await loadCandidates(); await loadStatus(); $('#applyBtn').textContent = `Linked ${r.linked}, created ${r.created}`; }
   catch (e) { alert(e.message); count(); }
+};
+$('#pushSlotsBtn').onclick = async () => {
+  if (!confirm("Set every printer slot in 3DFP to match Spoolman? Spools 3DFP has in a slot that Spoolman doesn't will be moved out of it.")) return;
+  $('#pushSlotsBtn').disabled = true;
+  try {
+    const r = await api('/api/sync/push-slots', {});
+    alert(`Done: ${r.moved_in} moved into slots, ${r.moved_out} moved out` + (r.unmapped_printers.length ? `. Not mapped, skipped: ${r.unmapped_printers.join(', ')}` : ''));
+    await loadStatus();
+  } catch (e) { alert(e.message); } finally { $('#pushSlotsBtn').disabled = false; }
 };
 $('#syncBtn').onclick = async () => {
   $('#syncBtn').disabled = true;

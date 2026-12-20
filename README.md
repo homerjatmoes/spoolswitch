@@ -48,7 +48,7 @@ What stays in step after that:
 | What | Direction | When |
 |---|---|---|
 | Link | Spoolman extra field `tdfp_code` = 3DFP code; 3DFP `external_id` = `spoolman:<id>` | wizard, first scan |
-| Location | both ways | switches/undo push at once; 3DFP Quick Scan moves arrive at the next poll; Spoolman-side edits are pushed after each poll |
+| Location | both ways, changes only | switches/undo push at once; 3DFP Quick Scan moves arrive at the next poll; edits made in Spoolman are pushed after each poll. A location that merely differs is never "corrected" (linking writes no locations); use **Copy printer slots → 3DFP** on `/link` to make 3DFP's slots match Spoolman |
 | Remaining weight | Spoolman → 3DFP (absolute grams); a weight you correct in 3DFP → Spoolman | push ~90 s after each print ends, plus daily; 3DFP corrections at the next poll |
 | New spools | 3DFP → Spoolman (vendor/filament created if missing) | next poll, or at once when you scan the new label |
 | Deleted in 3DFP | Spoolman spool archived | next poll |
