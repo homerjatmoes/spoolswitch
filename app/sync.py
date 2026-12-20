@@ -116,6 +116,8 @@ class LocationMap:
             if p and self.source.get(p.name) != "config":
                 found.setdefault(p.name, set()).add(loc[:m.start(2)] + "{n}" + loc[m.end(2):])
         for name, tmpls in found.items():
+            if self.templates.get(name) in tmpls:
+                continue  # current pattern still confirmed
             if len(tmpls) == 1:
                 self.templates[name], self.source[name] = tmpls.pop(), "learned"
             else:
@@ -297,10 +299,19 @@ class Sync:
     _weight_due: float = 0.0
 
     def __post_init__(self) -> None:
-        self.locmap.learn(t.get("location") for t in self.db.cache_all())
+        self.log_lines = self.db.get("log") or []
+        for name, tmpl in (self.db.get("slot_templates") or {}).items():
+            if name in self.locmap.slotmap.printers and self.locmap.source.get(name) != "config":
+                self.locmap.templates[name], self.locmap.source[name] = tmpl, "learned"
+        self._relearn()
 
     def _relearn(self) -> None:
+        """Learn slot patterns from 3DFP data. Once learned, a pattern is kept (saved), so a printer
+        whose slots are all empty in 3DFP right now stays mapped."""
         self.locmap.learn(t.get("location") for t in self.db.cache_all())
+        learned = {n: t for n, t in self.locmap.templates.items() if self.locmap.source.get(n) == "learned"}
+        if learned != (self.db.get("slot_templates") or {}):
+            self.db.set("slot_templates", learned)
 
     @property
     def enabled(self) -> bool:
@@ -309,7 +320,8 @@ class Sync:
     def note(self, level: str, msg: str) -> None:
         getattr(log, level)(msg)
         self.log_lines.insert(0, {"ts": time.time(), "level": level, "msg": msg})
-        del self.log_lines[40:]
+        del self.log_lines[200:]
+        self.db.set("log", self.log_lines)  # survives restarts and updates
 
     # -- link lookups --------------------------------------------------------------
     def _code(self, s: dict) -> str | None:
@@ -353,8 +365,16 @@ class Sync:
         if ok:
             self.note("info", f"3DFP {what}: {ok} spool(s) updated")
         for upd, r in zip(updates, res):
-            if not error_text(r):
-                self.db.cache_update(upd["short_code"], **{k: v for k, v in upd.items() if k != "short_code"})
+            if error_text(r):
+                continue
+            fields = {k: v for k, v in upd.items() if k != "short_code"}
+            if "location" in upd and "location" in r:
+                sent, got = upd["location"], r.get("location")
+                if (sent or "shelf").strip().lower() != (got or "shelf").strip().lower():
+                    self.note("warning", f"3DFP stored location '{got}' for {upd['short_code']} "
+                                         f"(SpoolSwitch sent '{sent}')")
+                fields["location"] = got  # cache what 3DFP really has
+            self.db.cache_update(upd["short_code"], **fields)
         return res
 
     async def push_moves(self, changes: list[dict]) -> None:
@@ -670,7 +690,7 @@ class Sync:
             "requests_since_start": self.tdfp.requests,
             "rate_remaining_this_minute": self.tdfp.rate_remaining,
             "weight_push": self.settings.tdfp_weight_push,
-            "log": self.log_lines[:15],
+            "log": self.log_lines[:60],
             "slot_mapping": self.locmap.status(),
             "tdfp_locations": sorted(self.locmap.raw.items(), key=lambda kv: kv[0].lower()),
         }

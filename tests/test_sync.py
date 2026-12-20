@@ -322,3 +322,35 @@ def test_filament_swatch_label(client, world, tdfp):
     assert r["kind"] == "choose" and len(r["spools"]) == 4     # several: user picks
     r = client.post("/api/resolve", json={"text": "https://3dfilamentprofiles.com/filaments/details/9"}).json()
     assert r["kind"] == "unknown" and "swatch" in r["error"]
+
+
+def test_mapping_survives_empty_slots_and_restart(settings, http, world, tdfp):
+    settings.tdfp_api_key = Fake3DFP.KEY
+    with TestClient(create_app(settings, http)) as c:
+        c.get("/api/link/candidates")                 # learns from BBB222 / DDD444 in slots
+    for t in tdfp.spools.values():
+        t["location"] = "Shelf"                        # every slot emptied in 3DFP
+        t["updated_at"] = tdfp.now()
+    with TestClient(create_app(settings, http)) as c:  # restart
+        link_all(c)
+        st = c.get("/api/sync").json()
+        assert all(m["pattern"] for m in st["slot_mapping"])
+        assert tdfp.spools["AAA111"]["location"] == "Q2 AMS Slot 1"   # put back from Spoolman
+        assert any("link wizard" in l["msg"] for l in st["log"])
+    with TestClient(create_app(settings, http)) as c:
+        assert any("link wizard" in l["msg"] for l in c.get("/api/sync").json()["log"])  # log kept
+
+
+def test_warns_when_3dfp_stores_something_else(client, world, tdfp):
+    link_all(client)
+    orig = tdfp._apply
+    def odd(u):                                       # 3DFP files the spool somewhere else
+        r = orig(u)
+        if "location" in u and u["location"]:
+            tdfp.spools[u["short_code"]]["location"] = "Q2 AMS"
+            r["location"] = "Q2 AMS"
+        return r
+    tdfp._apply = odd
+    client.post("/api/switch", json={"slot": "Q2 3", "spool_id": 5})
+    log = " ".join(l["msg"] for l in client.get("/api/sync").json()["log"])
+    assert "3DFP stored location 'Q2 AMS'" in log and "sent 'Q2 AMS Slot 3'" in log
