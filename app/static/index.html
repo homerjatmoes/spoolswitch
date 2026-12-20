@@ -51,6 +51,13 @@ input[type=search]{width:100%;font:inherit;color:inherit;background:var(--card);
 .hist.u{text-decoration:line-through;opacity:.6}
 #toast{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));background:#1f3343;border:1px solid var(--acc);border-radius:12px;padding:12px;display:none;justify-content:space-between;gap:10px;align-items:center;z-index:5}
 #toast.err{border-color:var(--bad);background:#3a2024}
+#confirm{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:10;padding:16px}
+#confirm .box{background:var(--card);border:2px solid var(--acc);border-radius:16px;padding:18px;width:100%;max-width:380px;text-align:center}
+#confirm small{color:var(--dim);display:block}
+#confirm .big{font-size:30px;font-weight:700;margin:6px 0 4px}
+#confirm .now{color:var(--dim);font-size:14px;margin-bottom:14px}
+#confirm .btns{display:grid;gap:10px}
+#confirm button{padding:14px;font-size:17px}
 a{color:var(--acc)}
 </style>
 </head>
@@ -85,6 +92,13 @@ a{color:var(--acc)}
 <h2>History</h2>
 <div id="history"></div>
 
+<div id="confirm"><div class="box">
+  <small>Camera read a slot label</small>
+  <div class="big" id="cfLoc"></div>
+  <div class="now" id="cfNow"></div>
+  <div class="btns"><button class="pri" id="cfYes">Use this slot</button><button id="cfNo">Not this one</button></div>
+</div></div>
+
 <div id="toast"><span id="toastMsg"></span><span class="row"><button id="undoBtn">Undo</button><button id="toastX">✕</button></span></div>
 
 <script src="/static/jsQR.js"></script>
@@ -92,6 +106,7 @@ a{color:var(--acc)}
 const $ = s => document.querySelector(s);
 const sel = {slot: null, spool: null, code: null};   // slot: {key,location}; spool: {id,label,...}; code: unlinked 3DFP code
 let state = null, spoolsCache = [], lastScan = {text: '', t: 0}, lastUndo = null, busy = false;
+let scanPaused = false, quiet = {text: '', until: 0};   // quiet: ignore a label the person just answered for
 
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
@@ -180,14 +195,37 @@ async function maybeGo() {
   } catch (e) { toast(e.message, true); } finally { busy = false; }
 }
 
-async function handleText(text) {
+// Slot labels sit close together on a box, so the camera often reads a neighbor. A slot read by the
+// camera has to be confirmed; typing or tapping a slot does not.
+function confirmSlot(location, current) {
+  return new Promise(resolve => {
+    $('#cfLoc').textContent = location; $('#cfNow').textContent = current;
+    $('#confirm').style.display = 'flex'; if (navigator.vibrate) navigator.vibrate(30);
+    const done = ok => { $('#confirm').style.display = 'none'; $('#cfYes').onclick = $('#cfNo').onclick = null; resolve(ok); };
+    $('#cfYes').onclick = () => done(true); $('#cfNo').onclick = () => done(false);
+  });
+}
+
+async function handleText(text, fromCam) {
   text = text.trim(); if (!text) return;
   const now = Date.now();
   if (text === lastScan.text && now - lastScan.t < 2500) return;   // same code still in view
+  if (text === quiet.text && now < quiet.until) return;            // just answered for this label
   lastScan = {text, t: now};
+  if (fromCam) scanPaused = true;
   try {
     const r = await api('/api/resolve', {text});
-    if (r.kind === 'slot') { if (navigator.vibrate) navigator.vibrate(30); setSlot({key: r.key, location: state.printers.find(p => p.name === r.printer).slots[r.index].location}); }
+    if (r.kind === 'slot') {
+      const location = state.printers.find(p => p.name === r.printer).slots[r.index].location;
+      if (fromCam) {
+        if (sel.slot && sel.slot.key === r.key) return;   // already the selected slot
+        const si = slotInfo(r.key);
+        const ok = await confirmSlot(location, si && si.spool ? 'Now holds #' + si.spool.id + ' ' + si.spool.label : 'Empty now');
+        quiet = {text, until: Date.now() + 8000};
+        if (!ok) return;
+      } else if (navigator.vibrate) navigator.vibrate(30);
+      setSlot({key: r.key, location});
+    }
     else if (r.kind === 'spool') { if (navigator.vibrate) navigator.vibrate(30); sel.code = null; setSpool(r.spool); }
     else if (r.kind === 'choose') {
       if (navigator.vibrate) navigator.vibrate(30);
@@ -197,6 +235,7 @@ async function handleText(text) {
     else if (r.kind === 'tdfp') { sel.code = r.code; sel.spool = null; renderChips(); toast('3DFP label ' + r.code + ' is new here: pick its spool from the list', true); document.querySelector('#q').scrollIntoView({behavior: 'smooth'}); }
     else toast(r.error || ('Not recognized: ' + text.slice(0, 60)), true);
   } catch (e) { toast(e.message, true); }
+  finally { if (fromCam) scanPaused = false; }
 }
 
 $('#manualGo').onclick = () => { handleText($('#manual').value); $('#manual').value = ''; };
@@ -243,7 +282,7 @@ async function startCam() {
   if ('BarcodeDetector' in window) { try { detector = new BarcodeDetector({formats: ['qr_code']}); } catch (e) { detector = null; } }
   const cv = document.createElement('canvas'), ctx = cv.getContext('2d', {willReadFrequently: true});
   let tick = 0, busyScan = false;
-  const found = text => { $('#camMsg').textContent = 'Read: ' + text.slice(0, 90); handleText(text); };
+  const found = text => { if (scanPaused) return; $('#camMsg').textContent = 'Read: ' + text.slice(0, 90); handleText(text, true); };
   const grab = (crop, maxSide) => {
     const w = v.videoWidth, h = v.videoHeight;
     const sx = crop ? w * 0.18 : 0, sy = crop ? h * 0.18 : 0, sw = crop ? w * 0.64 : w, sh = crop ? h * 0.64 : h;
@@ -255,13 +294,15 @@ async function startCam() {
   };
   const loop = async () => {
     if (!stream) return;
-    if (v.readyState >= 2 && !busyScan && (++tick % 2 === 0)) {
+    if (v.readyState >= 2 && !busyScan && !scanPaused && (++tick % 2 === 0)) {
       busyScan = true;
       const crop = (tick / 2) % 2 === 1;   // alternate: framed center at full res / whole frame
       try {
         if (detector) {
           const codes = await detector.detect(crop ? grab(true, 1400) : v);
-          if (codes.length) found(codes[0].rawValue);
+          const vals = [...new Set(codes.map(c => c.rawValue))];
+          if (vals.length > 1) $('#camMsg').textContent = 'Several labels in view: move closer to just one.';
+          else if (vals.length) found(vals[0]);
         } else {
           const c = grab(crop, crop ? 1400 : 800);   // center crop of a 1080p frame stays at full res
           const img = ctx.getImageData(0, 0, c.width, c.height);
