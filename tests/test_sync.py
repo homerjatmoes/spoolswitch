@@ -263,3 +263,29 @@ def test_plain_shelf_never_overwrites_specific_shelf(client, world, tdfp):
     # but taking a spool out of a slot does move it out in 3DFP
     client.post("/api/unload", json={"slot": "Q2 1"})
     assert tdfp.spools["AAA111"]["location"] == "Shelf"
+
+
+def test_mixed_case_codes(settings, http, world, tdfp):
+    """Real 3DFP codes are case-sensitive (e.g. 'IzD4tMcfU'); wrong case gives 404 not_found."""
+    t = tdfp.spools.pop("CCC333"); t["short_code"] = "cCc3x3"; tdfp.spools["cCc3x3"] = t
+    settings.tdfp_api_key = Fake3DFP.KEY
+    with TestClient(create_app(settings, http)) as c:
+        cand, res = link_all(c)
+        assert any(p["code"] == "cCc3x3" for p in cand["pairs"])
+        assert tdfp.spools["cCc3x3"]["external_id"] == "spoolman:3"
+        assert code_of(world, 3) == "cCc3x3"
+        c.post("/api/switch", json={"slot": "Q2 4", "spool_id": 3})
+        assert tdfp.spools["cCc3x3"]["location"] == "Q2 AMS Slot 4"
+        r = c.post("/api/resolve", json={"text": "https://3dfilamentprofiles.com/my/spool/cCc3x3"}).json()
+        assert r["spool_id"] == 3
+        assert not [l for l in c.get("/api/sync").json()["log"] if "not_found" in l["msg"]]
+
+
+def test_old_uppercased_link_is_repaired(client, world, tdfp):
+    """Links made by the buggy version: Spoolman holds the code uppercased, 3DFP has no external_id."""
+    t = tdfp.spools.pop("EEE555"); t["short_code"] = "eEe5x5"; tdfp.spools["eEe5x5"] = t
+    link_all(client)
+    world.spools[5]["extra"]["tdfp_code"] = json.dumps("EEE5X5")
+    tdfp.spools["eEe5x5"]["external_id"] = None
+    client.post("/api/sync/poll")
+    assert tdfp.spools["eEe5x5"]["external_id"] == "spoolman:5"

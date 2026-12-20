@@ -154,7 +154,7 @@ class Fake3DFP:
                 body["deleted"] = [c for c, t in self.deleted if t > since]
             return httpx.Response(200, json=body)
         if path.startswith("/my/spools/") and req.method == "GET":
-            s = self.spools.get(path.split("/")[-1].upper())
+            s = self.spools.get(path.split("/")[-1])   # codes are case-sensitive
             return httpx.Response(200, json={"data": s}) if s else httpx.Response(404, json={"error": {"code": "not_found"}})
         if path == "/my/spools" and req.method == "PATCH":
             body = json.loads(req.content)

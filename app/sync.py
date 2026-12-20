@@ -326,10 +326,17 @@ class Sync:
                 out[code] = by_id[sid]
         return out
 
+    def _real(self, code: str) -> str:
+        """3DFP short codes are case-sensitive; SpoolSwitch matches them case-insensitively.
+        Send the API the code exactly as 3DFP reported it."""
+        cached = self.db.cache_get(code)
+        return (cached or {}).get("short_code") or code
+
     # -- pushes --------------------------------------------------------------------
     async def _patch(self, updates: list[dict], what: str) -> list[dict]:
         if not updates or not self.enabled:
             return []
+        updates = [{**u, "short_code": self._real(u["short_code"])} for u in updates]
         try:
             res = await self.tdfp.patch_many(updates)
         except (TdfpError, httpx.HTTPError) as exc:
@@ -473,13 +480,18 @@ class Sync:
             sm_spools = await self.spoolman.spools()
         except httpx.HTTPError:
             return
-        updates = []
+        updates, ext = [], []
         for code, s in self.links(sm_spools).items():
             cached = self.db.cache_get(code)
-            if cached is not None and self.locmap.should_write(s.get("location"), cached.get("location")):
+            if cached is None:
+                continue
+            if cached.get("external_id") != ext_id(s["id"]):
+                ext.append({"short_code": code, "external_id": ext_id(s["id"])})
+            if self.locmap.should_write(s.get("location"), cached.get("location")):
                 ok, val = self.locmap.to_tdfp(s.get("location"))
                 if ok:
                     updates.append({"short_code": code, "location": val})
+        await self._patch(ext, "link repair")
         # spools leaving a slot first, so an occupied slot never blocks the move in
         updates.sort(key=lambda u: u["location"] is not None)
         await self._patch(updates, "location reconcile")
@@ -494,7 +506,7 @@ class Sync:
             await self.spoolman.ensure_text_field(self.settings.link_field, "3DFP code")
             s = await create_spool(self.spoolman, fil, t.get("remaining_grams"),
                                    location or self.locmap.from_tdfp(t.get("location")),
-                                   {self.settings.link_field: code})
+                                   {self.settings.link_field: t["short_code"]})
         except httpx.HTTPError as exc:
             self.note("warning", f"creating {code} in Spoolman failed: {exc}")
             return None
@@ -507,18 +519,18 @@ class Sync:
         """Unknown 3DFP label scanned: find or create its Spoolman spool now."""
         if not self.enabled:
             return None
-        code = code.upper()
+        scanned, code = code, code.upper()
         sm_spools = await self.spoolman.spools()
         hit = self.links(sm_spools).get(code)
         if hit:
             if self._code(hit) != code:  # linked only through 3DFP's external_id: restore our side
                 await self.spoolman.ensure_text_field(self.settings.link_field, "3DFP code")
-                await self.spoolman.set_extra_text(hit["id"], self.settings.link_field, code)
+                await self.spoolman.set_extra_text(hit["id"], self.settings.link_field, self._real(code))
             return hit
         try:
-            t = await self.tdfp.spool(code)
+            t = await self.tdfp.spool(self._real(scanned) if self.db.cache_get(code) else scanned)
         except (TdfpError, httpx.HTTPError) as exc:
-            self.note("warning", f"3DFP lookup {code} failed: {exc}")
+            self.note("warning", f"3DFP lookup {scanned} failed: {exc}")
             return None
         if not t:
             return None
@@ -527,7 +539,7 @@ class Sync:
         sid = parse_ext(t.get("external_id"))
         if sid and (s := next((x for x in sm_spools if x["id"] == sid), None)):
             await self.spoolman.ensure_text_field(self.settings.link_field, "3DFP code")
-            await self.spoolman.set_extra_text(sid, self.settings.link_field, code)
+            await self.spoolman.set_extra_text(sid, self.settings.link_field, t["short_code"])
             return s
         if self.settings.tdfp_create_in_spoolman and self.db.get("linked_at") \
                 and code not in set(self.db.get("known_codes") or []):
@@ -555,7 +567,7 @@ class Sync:
             if i in used_t or j in used_s:
                 continue
             used_t.add(i); used_s.add(j)
-            pairs.append({"code": free_t[i]["short_code"].upper(), "spool_id": free_s[j]["id"],
+            pairs.append({"code": free_t[i]["short_code"], "spool_id": free_s[j]["id"],
                           "score": round(sc, 2), "tdfp": _t_summary(free_t[i]), "spoolman": _s_summary(free_s[j])})
         return {
             "linked": [{"code": c, "spool_id": s["id"], "spoolman": _s_summary(s),
@@ -574,7 +586,7 @@ class Sync:
             code, sid = p["code"].upper(), int(p["spool_id"])
             if sid not in sm:
                 continue
-            await self.spoolman.set_extra_text(sid, self.settings.link_field, code)
+            await self.spoolman.set_extra_text(sid, self.settings.link_field, self._real(code))
             updates.append({"short_code": code, "external_id": ext_id(sid)})
             done += 1
         await self._patch(updates, "link")
@@ -630,7 +642,7 @@ class Sync:
 
 
 def _t_summary(t: dict) -> dict:
-    return {"code": (t.get("short_code") or "").upper(), "brand": t.get("brand") or t.get("brand_name") or "",
+    return {"code": t.get("short_code") or "", "brand": t.get("brand") or t.get("brand_name") or "",
             "material": " ".join(x for x in (t.get("material"), t.get("material_type")) if x),
             "color": t.get("color") or "", "rgb": (t.get("rgb") or "").split(",")[0],
             "remaining": t.get("remaining_grams"), "location": from_tdfp_location(t.get("location"))}
