@@ -63,6 +63,7 @@ a{color:var(--acc)}
 </div>
 <div class="row">
   <button class="pri" id="scanBtn" style="flex:1">Scan with camera</button>
+  <button id="unloadBtn" style="display:none">Empty slot</button>
   <button id="clearBtn">Clear</button>
 </div>
 <div id="cam"><video id="vid" playsinline muted></video><div class="frame"></div></div>
@@ -112,7 +113,14 @@ $('#undoBtn').onclick = async () => {
   try { const r = await api('/api/undo', {history_id: lastUndo}); toast(r.summary); await refresh(); } catch (e) { toast(e.message, true); }
 };
 
+function slotInfo(key) {
+  for (const p of (state?.printers || [])) for (const sl of p.slots) if (sl.key === key) return sl;
+  return null;
+}
+
 function renderChips() {
+  const si = sel.slot && slotInfo(sel.slot.key);
+  $('#unloadBtn').style.display = si && (si.spool || si.conflict) && !sel.spool ? '' : 'none';
   $('#chipSlot').className = 'chip' + (sel.slot ? ' set' : '');
   $('#chipSlot').innerHTML = `<small>1 · Slot</small><b>${sel.slot ? esc(sel.slot.location) : 'scan or tap below'}</b>`;
   $('#chipSpool').className = 'chip' + (sel.spool ? ' set' : '');
@@ -194,6 +202,17 @@ async function handleText(text) {
 $('#manualGo').onclick = () => { handleText($('#manual').value); $('#manual').value = ''; };
 $('#manual').onkeydown = e => { if (e.key === 'Enter') $('#manualGo').click(); };
 $('#clearBtn').onclick = () => { sel.slot = sel.spool = sel.code = null; renderChips(); };
+$('#unloadBtn').onclick = async () => {
+  if (!sel.slot || busy) return;
+  busy = true;
+  try {
+    const r = await api('/api/unload', {slot: sel.slot.key});
+    toast(r.summary, false, r.history_id);
+    if (navigator.vibrate) navigator.vibrate(60);
+    sel.slot = sel.spool = sel.code = null;
+    await refresh();
+  } catch (e) { toast(e.message, true); } finally { busy = false; }
+};
 let qt; $('#q').oninput = () => { clearTimeout(qt); qt = setTimeout(loadSpools, 200); };
 
 // ---- camera scanning ----------------------------------------------------------------
