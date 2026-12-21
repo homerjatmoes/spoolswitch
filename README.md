@@ -37,6 +37,8 @@ No login: keep it LAN-only or behind your proxy's auth.
   <img src="docs/phone-confirm-slot.png" width="300" alt="A slot label read by the camera asks for confirmation before it's used">
 </p>
 
+<sub>Screenshots from the app running against its test data (`python -m tests.devserver`).</sub>
+
 - On a phone, use "Add to Home Screen" to get the SpoolSwitch icon and a full-screen app.
 - Scan the slot label (or tap the slot), then scan the spool (Spoolman QR `web+spoolman:s-<id>`, or its 3DFP label) or pick it from the list. Order doesn't matter; it applies as soon as both are known and offers Undo.
 - The spool currently in that slot goes to `PARK_LOCATION`. `previous` makes it take the incoming spool's old shelf spot.
@@ -73,8 +75,6 @@ Request use: one call per poll plus one per batch of up to 50 changes (switch, w
 - Posts to `POST /server/spoolman/spool_id` only when the active slot or its spool changes, so a manual change in Fluidd isn't overridden each poll.
 - Skips printers whose Moonraker Spoolman isn't connected; unmapped/no active slot leaves the current spool alone; transient failures retry quietly.
 - `slots_fallback` in `config.yaml` covers slots no spool claims by Location.
-
-Screenshots are from the app running against its test data (`python -m tests.devserver`).
 
 ## Dev
 `pip install -r requirements-dev.txt && pytest` (fake Spoolman + Moonraker, no network).
