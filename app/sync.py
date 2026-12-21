@@ -359,7 +359,8 @@ class Sync:
         for code, e in failed:
             hint = ""
             if "invalid_location" in e:
-                hint = " (create this location in 3DFP My Locations)"
+                hint = (" (no such location in 3DFP: create it in My Locations, or if a printer was renamed or an AMS "
+                        "moved there, check that the new name still contains the printer's name or an alias)")
             self.note("warning", f"3DFP {what} {code}: {e}{hint}")
         ok = len(res) - len(failed)
         if ok:
@@ -399,7 +400,38 @@ class Sync:
                                      "moved in 3DFP once the printer is mapped (see Slot mapping on /link)")
                 continue
             updates.append({"short_code": code_of[c["spool_id"]], "location": val})
-        await self._patch(updates, "location")
+        res = await self._patch(updates, "location")
+        # 3DFP can rename a printer or move an AMS to another printer, and its slots follow. A slot name
+        # SpoolSwitch learned earlier is then unknown there: relearn names from a full list and retry once.
+        bad = {r["short_code"].upper() for r in res if "invalid_location" in (error_text(r) or "")}
+        if bad:
+            await self.refresh_names("a location was refused")
+            retry = []
+            for c in changes:
+                code = code_of.get(c["spool_id"])
+                if code and code.upper() in bad:
+                    ok, val = self.locmap.to_tdfp(c["new"])
+                    sent = next(u["location"] for u in updates if u["short_code"].upper() == code.upper())
+                    if ok and val != sent:
+                        retry.append({"short_code": code, "location": val})
+            if retry:
+                await self._patch(retry, "location (retry with relearned names)")
+
+    async def refresh_names(self, why: str) -> None:
+        """Full spool list (one request) into the cache, then relearn 3DFP slot names. The changes-only poll
+        doesn't show renames that don't touch a spool's record, so this also runs once a day."""
+        try:
+            res = await self.tdfp.spools()
+        except (TdfpError, httpx.HTTPError) as exc:
+            self.note("warning", f"3DFP full refresh failed: {exc}")
+            return
+        old = dict(self.locmap.templates)
+        self.db.cache_put(res["data"])
+        self._relearn()
+        self.db.set("last_full", time.time())
+        changed = {n: t for n, t in self.locmap.templates.items() if old.get(n) != t}
+        for name, tmpl in changed.items():
+            self.note("info", f"{name}: 3DFP slot names now '{tmpl}' ({why})")
 
     async def push_weights(self, sm_spools: list[dict] | None = None) -> None:
         if not self.enabled or self.settings.tdfp_weight_push == "off":
@@ -725,6 +757,8 @@ class Sync:
                 last = self.db.get("last_weight_push") or 0
                 if self.settings.tdfp_weight_push != "off" and now - last > 86400:
                     await self.push_weights()  # daily reconcile
+                if self.db.get("linked_at") and now - (self.db.get("last_full") or 0) > 86400:
+                    await self.refresh_names("daily check")
             except Exception as exc:  # keep the loop alive
                 self.note("error", f"sync loop error: {exc!r}")
             await asyncio.sleep(30)

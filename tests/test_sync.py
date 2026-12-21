@@ -427,3 +427,20 @@ def test_tdfp_list_unpaged_is_one_call():
             return await Tdfp(http, "3dfp_x").spools(updated_since="t1")
     res = asyncio.run(go())
     assert len(calls) == 1 and "updated_since=t1" in calls[0] and res["deleted"] == ["Z"]
+
+
+def test_printer_renamed_in_3dfp_is_relearned(client, world, tdfp):
+    link_all(client)
+    # 3DFP 2.377: renaming a printer renames its AMS slots, and loaded spools follow without a new updated_at,
+    # so the changes-only poll doesn't see it.
+    old, new = "q2 ams slot", "QIDI Q2 Basement AMS Slot"
+    tdfp.slot_locations = {l for l in tdfp.slot_locations if not l.startswith(old)} | {f"{new} {n}".lower() for n in range(1, 5)}
+    tdfp.locations = tdfp.slot_locations | {"drawer 2"}
+    for s in tdfp.spools.values():
+        if s["location"].lower().startswith(old):
+            s["location"] = new + s["location"][len(old):]
+    r = client.post("/api/switch", json={"slot": "Q2 3", "spool_id": 3}).json()
+    assert r["ok"]
+    assert tdfp.spools["CCC333"]["location"] == "QIDI Q2 Basement AMS Slot 3"
+    log = " ".join(l["msg"] for l in client.get("/api/sync").json()["log"])
+    assert "QIDI Q2 Basement AMS Slot {n}" in log and "retry" in log
