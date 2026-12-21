@@ -23,15 +23,25 @@ printer's Moonraker so native Spoolman usage tracking charges the right spool.
    or the container and the host can't reach each other.
 5. Stop the old `spoolman-watcher` container (this app replaces it; running both just double-posts), then start the stack with a rebuild (`docker compose up -d --build`).
 6. Open `PUBLIC_URL/labels` and print the slot labels (40 x 30 mm, 203 dpi, for Phomemo/Labelife). Downloads: each label as PDF or PNG, one PDF per printer, or one PDF of all labels. PDFs have one exactly-40 x 30 mm label per page, so Labelife can print them in bulk at 100%. Stick one by each slot.
+
+   ![The slot labels page: one group per printer, each label downloadable as PDF or PNG](docs/labels-page.png)
 7. To update after a push to GitHub: `docker compose build --no-cache && docker compose up -d`.
 
 No login: keep it LAN-only or behind your proxy's auth.
 
 ## Using it
+
+<p>
+  <img src="docs/phone-main.png" width="300" alt="Main page on a phone: pick a slot, then a spool; each printer's slots show what's loaded">
+  &nbsp;
+  <img src="docs/phone-confirm-slot.png" width="300" alt="A slot label read by the camera asks for confirmation before it's used">
+</p>
+
 - On a phone, use "Add to Home Screen" to get the SpoolSwitch icon and a full-screen app.
 - Scan the slot label (or tap the slot), then scan the spool (Spoolman QR `web+spoolman:s-<id>`, or its 3DFP label) or pick it from the list. Order doesn't matter; it applies as soon as both are known and offers Undo.
 - The spool currently in that slot goes to `PARK_LOCATION`. `previous` makes it take the incoming spool's old shelf spot.
 - A 3DFP label the app hasn't seen asks you to pick the spool once; the code is stored in Spoolman extra field `tdfp_code` and later scans resolve by themselves. (Stage 2's link wizard uses the same field.)
+- A slot label read by the **camera** asks "Use this slot" first, since labels on a box sit close together and a neighbor's is easily read by mistake (right picture). After an answer, the same label is ignored for 8 s, and a frame with several labels in it is skipped. Tapping a slot or typing a code doesn't ask.
 - Slot QR codes open `PUBLIC_URL/s/<printer>-<slot>`, so the phone's stock camera app also works: it opens the page with the slot preselected.
 
 ## 3DFP sync (stage 2)
@@ -63,6 +73,8 @@ Request use: one call per poll plus one per batch of up to 50 changes (switch, w
 - Posts to `POST /server/spoolman/spool_id` only when the active slot or its spool changes, so a manual change in Fluidd isn't overridden each poll.
 - Skips printers whose Moonraker Spoolman isn't connected; unmapped/no active slot leaves the current spool alone; transient failures retry quietly.
 - `slots_fallback` in `config.yaml` covers slots no spool claims by Location.
+
+Screenshots are from the app running against its test data (`python -m tests.devserver`).
 
 ## Dev
 `pip install -r requirements-dev.txt && pytest` (fake Spoolman + Moonraker, no network).
