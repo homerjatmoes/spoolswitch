@@ -43,7 +43,7 @@ No login: keep it LAN-only or behind your proxy's auth.
 - Scan the slot label (or tap the slot), then scan the spool (Spoolman QR `web+spoolman:s-<id>`, or its 3DFP label) or pick it from the list. Order doesn't matter; it applies as soon as both are known and offers Undo.
 - The spool currently in that slot goes to `PARK_LOCATION`. `previous` makes it take the incoming spool's old shelf spot.
 - A 3DFP label the app hasn't seen asks you to pick the spool once; the code is stored in Spoolman extra field `tdfp_code` and later scans resolve by themselves. (Stage 2's link wizard uses the same field.)
-- A slot label read by the **camera** asks "Use this slot" first, since labels on a box sit close together and a neighbor's is easily read by mistake (right picture). After an answer, the same label is ignored for 8 s, and a frame with several labels in it is skipped. Tapping a slot or typing a code doesn't ask.
+- A slot or spool label read by the **camera** asks "Use this slot" / "Use this spool" first (with the spool's color, weight and where it is now), since labels sit close together on a box or shelf and a neighbor's is easily read by mistake (right picture). A new 3DFP label asks too. After an answer, the same label is ignored for 8 s, and a frame with several labels in it is skipped. Tapping a slot, picking a spool from the list or typing a code doesn't ask.
 - Slot QR codes open `PUBLIC_URL/s/<printer>-<slot>`, so the phone's stock camera app also works: it opens the page with the slot preselected.
 
 ## 3DFP sync (stage 2)

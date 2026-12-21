@@ -1,3 +1,4 @@
+import httpx
 """Stage 2: 3DFP link wizard and sync, against the fake 3DFP API."""
 import json
 
@@ -392,3 +393,37 @@ def test_switch_on_unmapped_printer_is_sent_once_mapped(settings, http, world, t
         tdfp.touch("BBB222", location="SPARKX i7 -Den CFS Lite Slot 4")   # something loaded there in 3DFP
         c.post("/api/sync/poll")                            # learns the Den, sends the queued move
         assert tdfp.spools["CCC333"]["location"] == "SPARKX i7 -Den CFS Lite Slot 1"
+
+
+def test_tdfp_list_follows_pages_if_paged():
+    import asyncio
+    from app.tdfp import Tdfp
+    seen = []
+
+    def handler(req):
+        page = int(req.url.params.get("page", "1"))
+        seen.append(page)
+        rows = {1: [{"short_code": "A"}, {"short_code": "B"}], 2: [{"short_code": "C"}]}[page]
+        return httpx.Response(200, json={"data": rows, "total": 3, "as_of": "t1", "deleted": []})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            return await Tdfp(http, "3dfp_x").spools()
+    res = asyncio.run(go())
+    assert [r["short_code"] for r in res["data"]] == ["A", "B", "C"] and seen == [1, 2] and res["as_of"] == "t1"
+
+
+def test_tdfp_list_unpaged_is_one_call():
+    import asyncio
+    from app.tdfp import Tdfp
+    calls = []
+
+    def handler(req):
+        calls.append(str(req.url))
+        return httpx.Response(200, json={"data": [{"short_code": "A"}], "deleted": ["Z"], "as_of": "t2"})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            return await Tdfp(http, "3dfp_x").spools(updated_since="t1")
+    res = asyncio.run(go())
+    assert len(calls) == 1 and "updated_since=t1" in calls[0] and res["deleted"] == ["Z"]

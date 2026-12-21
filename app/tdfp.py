@@ -17,6 +17,7 @@ import httpx
 
 log = logging.getLogger("spoolswitch.tdfp")
 BASE = "https://3dfilamentprofiles.com/api/v1"
+MAX_PAGES = 40
 BULK_MAX = 50
 
 
@@ -67,10 +68,20 @@ class Tdfp:
         return body
 
     async def spools(self, updated_since: str | None = None) -> dict:
-        params = {"updated_since": updated_since} if updated_since else None
-        body = await self._req("GET", "/my/spools", params=params)
-        return {"data": body.get("data") or [], "deleted": body.get("deleted") or [],
-                "as_of": body.get("as_of")}
+        params = {"updated_since": updated_since} if updated_since else {}
+        body = await self._req("GET", "/my/spools", params=params or None)
+        data = list(body.get("data") or [])
+        # The docs give list endpoints `page`/`total`. /my/spools has returned everything in one reply so far;
+        # if it ever pages, fetch the rest rather than silently seeing only the first page.
+        total, page = body.get("total"), 1
+        while isinstance(total, int) and len(data) < total and page < MAX_PAGES:
+            page += 1
+            more = await self._req("GET", "/my/spools", params={**params, "page": page})
+            got = more.get("data") or []
+            if not got:
+                break
+            data += got
+        return {"data": data, "deleted": body.get("deleted") or [], "as_of": body.get("as_of")}
 
     async def spool(self, code: str) -> dict | None:
         try:

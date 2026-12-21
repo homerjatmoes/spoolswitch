@@ -55,6 +55,8 @@ input[type=search]{width:100%;font:inherit;color:inherit;background:var(--card);
 #confirm .box{background:var(--card);border:2px solid var(--acc);border-radius:16px;padding:18px;width:100%;max-width:380px;text-align:center}
 #confirm small{color:var(--dim);display:block}
 #confirm .big{font-size:30px;font-weight:700;margin:6px 0 4px}
+#confirm .big.sp{font-size:22px;display:flex;align-items:center;justify-content:center;gap:10px}
+#confirm .big .dot{width:22px;height:22px;border-radius:50%;flex:none;border:1px solid #fff4}
 #confirm .now{color:var(--dim);font-size:14px;margin-bottom:14px}
 #confirm .btns{display:grid;gap:10px}
 #confirm button{padding:14px;font-size:17px}
@@ -93,7 +95,7 @@ a{color:var(--acc)}
 <div id="history"></div>
 
 <div id="confirm"><div class="box">
-  <small>Camera read a slot label</small>
+  <small id="cfWhat">Camera read a slot label</small>
   <div class="big" id="cfLoc"></div>
   <div class="now" id="cfNow"></div>
   <div class="btns"><button class="pri" id="cfYes">Use this slot</button><button id="cfNo">Not this one</button></div>
@@ -195,11 +197,14 @@ async function maybeGo() {
   } catch (e) { toast(e.message, true); } finally { busy = false; }
 }
 
-// Slot labels sit close together on a box, so the camera often reads a neighbor. A slot read by the
-// camera has to be confirmed; typing or tapping a slot does not.
-function confirmSlot(location, current) {
+// Labels sit close together (slot labels on a box, spool labels on a shelf), so the camera often reads a
+// neighbor. A slot or spool read by the camera has to be confirmed; typing, tapping or picking does not.
+function confirmScan({what, big, color, now, yes}) {
   return new Promise(resolve => {
-    $('#cfLoc').textContent = location; $('#cfNow').textContent = current;
+    $('#cfWhat').textContent = what; $('#cfNow').textContent = now; $('#cfYes').textContent = yes;
+    const b = $('#cfLoc'); b.className = 'big' + (color !== undefined ? ' sp' : ''); b.textContent = '';
+    if (color !== undefined) { const d = document.createElement('span'); d.className = 'dot'; d.style.background = color || 'transparent'; b.append(d); }
+    b.append(document.createTextNode(big));
     $('#confirm').style.display = 'flex'; if (navigator.vibrate) navigator.vibrate(30);
     const done = ok => { $('#confirm').style.display = 'none'; $('#cfYes').onclick = $('#cfNo').onclick = null; resolve(ok); };
     $('#cfYes').onclick = () => done(true); $('#cfNo').onclick = () => done(false);
@@ -220,19 +225,38 @@ async function handleText(text, fromCam) {
       if (fromCam) {
         if (sel.slot && sel.slot.key === r.key) return;   // already the selected slot
         const si = slotInfo(r.key);
-        const ok = await confirmSlot(location, si && si.spool ? 'Now holds #' + si.spool.id + ' ' + si.spool.label : 'Empty now');
+        const ok = await confirmScan({what: 'Camera read a slot label', big: location, yes: 'Use this slot',
+          now: si && si.spool ? 'Now holds #' + si.spool.id + ' ' + si.spool.label : 'Empty now'});
         quiet = {text, until: Date.now() + 8000};
         if (!ok) return;
       } else if (navigator.vibrate) navigator.vibrate(30);
       setSlot({key: r.key, location});
     }
-    else if (r.kind === 'spool') { if (navigator.vibrate) navigator.vibrate(30); sel.code = null; setSpool(r.spool); }
+    else if (r.kind === 'spool') {
+      if (fromCam) {
+        if (sel.spool && sel.spool.id === r.spool.id) return;   // already the selected spool
+        const sp = r.spool, bits = ['#' + sp.id];
+        if (sp.remaining != null) bits.push(sp.remaining + ' g');
+        bits.push(sp.location ? 'now at ' + sp.location : 'no location');
+        const ok = await confirmScan({what: 'Camera read a spool label', big: sp.label, color: sp.color, now: bits.join(' · '), yes: 'Use this spool'});
+        quiet = {text, until: Date.now() + 8000};
+        if (!ok) return;
+      } else if (navigator.vibrate) navigator.vibrate(30);
+      sel.code = null; setSpool(r.spool);
+    }
     else if (r.kind === 'choose') {
       if (navigator.vibrate) navigator.vibrate(30);
       spoolsCache = r.spools; renderSpools(); toast(r.message, true);
       document.querySelector('#spools').scrollIntoView({behavior: 'smooth'});
     }
-    else if (r.kind === 'tdfp') { sel.code = r.code; sel.spool = null; renderChips(); toast('3DFP label ' + r.code + ' is new here: pick its spool from the list', true); document.querySelector('#q').scrollIntoView({behavior: 'smooth'}); }
+    else if (r.kind === 'tdfp') {
+      if (fromCam) {
+        if (sel.code === r.code) return;
+        const ok = await confirmScan({what: 'Camera read a new 3DFP label', big: r.code, now: 'Not linked yet: you pick its spool next', yes: 'Use this label'});
+        quiet = {text, until: Date.now() + 8000};
+        if (!ok) return;
+      }
+      sel.code = r.code; sel.spool = null; renderChips(); toast('3DFP label ' + r.code + ' is new here: pick its spool from the list', true); document.querySelector('#q').scrollIntoView({behavior: 'smooth'}); }
     else toast(r.error || ('Not recognized: ' + text.slice(0, 60)), true);
   } catch (e) { toast(e.message, true); }
   finally { if (fromCam) scanPaused = false; }
