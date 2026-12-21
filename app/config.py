@@ -61,7 +61,7 @@ class Printer:
 
 @dataclass
 class Settings:
-    spoolman_url: str = "http://192.168.2.59:8000"
+    spoolman_url: str = ""
     park_location: str = "Shelf"
     location_format: str = "{printer} {slot}"
     web_port: int = 8099
@@ -145,6 +145,8 @@ def load_settings(env: Mapping[str, str] | None = None, load_config: bool = True
         raise ValueError("TDFP_WEIGHT_PUSH must be after_print, daily or off")
     if "{printer}" not in s.location_format or "{slot}" not in s.location_format:
         raise ValueError("LOCATION_FORMAT must contain {printer} and {slot}")
+    if not s.spoolman_url:
+        raise ValueError("SPOOLMAN_URL is not set - add it to .env, e.g. SPOOLMAN_URL=http://192.168.1.10:7912")
     if load_config:
         s.printers = load_printers(s.config_file)
     return s

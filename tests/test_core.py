@@ -121,3 +121,11 @@ def test_missing_config_writes_starter(tmp_path):
     assert p.exists() and [x.alias for x in printers] == ["Q2", "Plus5", "Den", "Office"]
     assert [x.label for x in printers] == ["Q2", "Plus5", "i7 Den", "i7 Office"]
     assert printers[2].name == "Creality SPARKX i7 - Den" and printers[2].location(2, "{printer} {slot}") == "Den C"
+
+
+def test_spoolman_url_required():
+    import pytest
+    from app.config import load_settings
+    with pytest.raises(ValueError, match="SPOOLMAN_URL is not set"):
+        load_settings({}, load_config=False)
+    assert load_settings({"SPOOLMAN_URL": "http://sm:7912/"}, load_config=False).spoolman_url == "http://sm:7912"

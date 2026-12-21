@@ -13,7 +13,7 @@ services:
       - /mnt/user/appdata/spoolswitch:/data   # config.yaml, spoolswitch.db (history)
     networks:
       br0:
-        ipv4_address: 192.168.2.57            # own LAN address; web UI at http://192.168.2.57:8099
+        ipv4_address: 192.168.1.50            # CHANGE: a free LAN address outside DHCP; web UI at http://<this>:8099
 
 networks:
   br0:

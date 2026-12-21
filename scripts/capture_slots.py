@@ -4,7 +4,7 @@
 Standard library only, so it runs anywhere with Python 3.8+ (your PC, the Unraid terminal).
 It never writes to the printer: it only reads. Leave it running, then do the swaps below.
 
-    python3 capture_slots.py --host 192.168.2.xx --name q2
+    python3 capture_slots.py --host 192.168.1.xx --name q2
 
 What to do while it runs (about 5 minutes per printer, one script per printer):
   1. Wait for the first "BASELINE" print.

@@ -17,7 +17,7 @@ printer's Moonraker so native Spoolman usage tracking charges the right spool.
    `https://<user>:<token>@github.com/homerjatmoes/spoolswitch.git#main` (read-only fine-grained token).
 2. On first start the app writes a starter `/mnt/user/appdata/spoolswitch/config.yaml` (from `app/config.yaml.example`) if none exists. Check the printer IPs and aliases in it, then restart the stack.
 3. Put `.env` (from `.env.example`) next to the stack's `compose.yaml` and set `PUBLIC_URL` to the HTTPS address you will give the reverse proxy.
-4. Add a reverse-proxy host for `PUBLIC_URL` -> `http://192.168.2.57:8099` (phone camera needs HTTPS).
+4. Add a reverse-proxy host for `PUBLIC_URL` -> `http://<SpoolSwitch IP>:8099` (phone camera needs HTTPS).
    The container has its own LAN IP on Unraid's custom network (`br0` in `compose.yaml`). If Spoolman or the
    reverse proxy runs on the Unraid host's own IP, turn on Settings > Docker > "Host access to custom networks",
    or the container and the host can't reach each other.
