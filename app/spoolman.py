@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any
 
 import httpx
@@ -131,20 +132,59 @@ async def find_or_create_vendor(sm: "Spoolman", name: str) -> int:
     return r.json()["id"]
 
 
+def parse_colors(value: str | list | None) -> list[str]:
+    """The colors 3DFP gives a filament, as RRGGBB: one, or several for a dual-color, gradient or rainbow one. What
+    isn't a color is left out, as Spoolman refuses the whole filament over it."""
+    text = ",".join(str(v) for v in value) if isinstance(value, (list, tuple)) else (value or "")
+    found = []
+    for part in re.split(r"[,;/|\s]+", text):
+        h = part.strip().lstrip("#").upper()
+        if re.fullmatch(r"[0-9A-F]{3}", h):
+            h = "".join(c * 2 for c in h)
+        if re.fullmatch(r"[0-9A-F]{6}([0-9A-F]{2})?", h) and h[:6] not in found:
+            found.append(h[:6])
+    return found
+
+
+_BLENDS = re.compile(r"rainbow|gradient|transition|colou?r[- ]?(change|changing|shift)", re.I)
+NAME_MAX = 64  # Spoolman's limit for names and materials
+
+
+def error_text(exc: Exception) -> str:
+    """An HTTP error with what the server said is wrong, not only its status."""
+    res = getattr(exc, "response", None)
+    if res is None:
+        return str(exc)
+    try:
+        body = res.json()
+        detail = body.get("detail") or body.get("message") if isinstance(body, dict) else body
+        if isinstance(detail, list):
+            detail = "; ".join(f"{'.'.join(str(x) for x in d.get('loc', []) if x != 'body')}: {d.get('msg')} "
+                               f"(sent {d.get('input')!r})" for d in detail if isinstance(d, dict))
+    except ValueError:
+        detail = res.text
+    return f"HTTP {res.status_code} from {res.request.url.path}: {str(detail)[:400]}"
+
+
 async def find_or_create_filament(sm: "Spoolman", vendor_id: int, name: str, material: str,
-                                  color_hex: str | None, weight: float = 1000.0) -> int:
-    hexv = (color_hex or "").lstrip("#").upper() or None
+                                  color_hex: str | list | None, weight: float = 1000.0) -> int:
+    colors = parse_colors(color_hex)
+    hexv = colors[0] if len(colors) == 1 else None
+    name, material = (name or "").strip()[:NAME_MAX].strip(), (material or "").strip()[:NAME_MAX]
     for f in await _list(sm, "filament"):
         if ((f.get("vendor") or {}).get("id") == vendor_id
-                and (f.get("material") or "").lower() == (material or "").lower()
-                and (f.get("name") or "").lower() == (name or "").lower()
-                # Given its several colors by hand, a filament has no color_hex: its name is what tells it then.
+                and (f.get("material") or "").lower() == material.lower()
+                and (f.get("name") or "").lower() == name.lower()
+                # A multicolor filament has no color_hex, and may have been given its colors by hand: its name tells it.
                 and (f.get("multi_color_hexes") or ((f.get("color_hex") or "").upper() or None) == hexv)):
             return f["id"]
     body = {"name": name, "vendor_id": vendor_id, "material": material or "Unknown",
             "density": density_for(material), "diameter": 1.75, "weight": weight}
     if hexv:
         body["color_hex"] = hexv
+    elif colors:
+        body["multi_color_hexes"] = ",".join(colors)
+        body["multi_color_direction"] = "longitudinal" if _BLENDS.search(name) else "coaxial"
     r = await sm.http.post(f"{sm.api}/filament", json=body)
     r.raise_for_status()
     return r.json()["id"]

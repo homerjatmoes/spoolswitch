@@ -26,7 +26,7 @@ import httpx
 
 from .config import Printer, Settings, norm
 from .slots import SlotMap
-from .spoolman import color_direction, spool_colors
+from .spoolman import color_direction, error_text, parse_colors, spool_colors
 from .spoolman import (Spoolman, archive_spool, create_spool, extra_value, find_or_create_filament,
                        find_or_create_vendor, spool_label)
 from .tdfp import Tdfp, TdfpError, error_text
@@ -228,8 +228,9 @@ def match_score(t: dict, s: dict, tolerance: float, same=same_location) -> float
     if not mat_t or not mat_s or not (mat_t.startswith(mat_s) or mat_s.startswith(mat_t)):
         return 0
     score = 4.0
-    # 3DFP names one color of a multicolor filament: the nearest of Spoolman's is the one to compare.
-    de = min((d for c in spool_colors(s) if (d := delta_e(t.get("rgb"), c)) is not None), default=None)
+    # Either side may have one color of a multicolor filament, or all: the nearest two are the ones to compare.
+    de = min((d for a in parse_colors(t.get("rgb")) for c in spool_colors(s) if (d := delta_e(a, c)) is not None),
+             default=None)
     name_hit = norm(t.get("color")) and norm(t.get("color")) in norm(f.get("name"))
     if de is not None:
         if de > tolerance and not name_hit:
@@ -644,7 +645,7 @@ class Sync:
                                    location or self.locmap.from_tdfp(t.get("location")),
                                    {self.settings.link_field: t["short_code"]})
         except httpx.HTTPError as exc:
-            self.note("warning", f"creating {code} in Spoolman failed: {exc}")
+            self.note("warning", f"creating {t['short_code']} in Spoolman failed: {error_text(exc)}")
             return None
         self.note("info", f"3DFP {code} → created Spoolman #{s['id']} ({spool_label(s)})")
         await self._patch([{"short_code": code, "external_id": ext_id(s["id"])}], "link")
@@ -783,7 +784,8 @@ class Sync:
 def _t_summary(t: dict) -> dict:
     return {"code": t.get("short_code") or "", "brand": t.get("brand") or t.get("brand_name") or "",
             "material": " ".join(x for x in (t.get("material"), t.get("material_type")) if x),
-            "color": t.get("color") or "", "rgb": (t.get("rgb") or "").split(",")[0],
+            "color": t.get("color") or "", "rgb": next((f"#{c}" for c in parse_colors(t.get("rgb"))), ""),
+            "colors": [f"#{c}" for c in parse_colors(t.get("rgb"))],
             "remaining": t.get("remaining_grams"), "location": from_tdfp_location(t.get("location"))}
 
 

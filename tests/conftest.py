@@ -70,6 +70,18 @@ class World:
             if path == "/api/v1/filament":
                 if req.method == "GET":
                     return httpx.Response(200, json=[{**f, "vendor": self.vendors[f["vendor_id"]]} for f in self.filaments.values()])
+                b = json.loads(req.content)
+                bad = lambda field, msg: httpx.Response(422, json={"detail": [
+                    {"loc": ["body", field], "msg": msg, "input": b.get(field)}]})
+                # Spoolman 0.27.1's own checks
+                if len(b.get("name") or "") > 64:
+                    return bad("name", "String should have at most 64 characters")
+                if b.get("color_hex") and not re.fullmatch(r"#?([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})", b["color_hex"]):
+                    return bad("color_hex", "Value error, Invalid character in color code.")
+                if b.get("color_hex") and b.get("multi_color_hexes"):
+                    return bad("color_hex", "Value error, Cannot specify both")
+                if bool(b.get("multi_color_hexes")) != bool(b.get("multi_color_direction")):
+                    return bad("multi_color_direction", "Value error, direction and colors go together")
                 i = len(self.filaments) + 1
                 self.filaments[i] = {"id": i, **json.loads(req.content)}
                 return httpx.Response(200, json=self.filaments[i])

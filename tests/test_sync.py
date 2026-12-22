@@ -463,3 +463,29 @@ def test_multicolor_filament_matches_and_is_reused(client, world, tdfp):
     tdfp.add("DUAL2", "Sunlu", "PLA", "Red Blue", "#C02020", 1000, mtype="Silk")
     client.post("/api/sync/poll")
     assert any(code_of(world, i) == "DUAL2" for i in world.spools) and len(world.filaments) == n
+
+
+def test_spools_spoolman_used_to_refuse_are_created(client, world, tdfp):
+    link_all(client)
+    client.post("/api/sync/poll")
+    tdfp.add("TWO", "Sunlu", "PLA", "Red Blue", "#C02020,#2030C0", 1000, mtype="Silk")
+    tdfp.add("BOW", "Sunlu", "PLA", "Rainbow", "#FF0000,#00FF00,#0000FF", 1000, mtype="Silk")
+    tdfp.add("LONG", "Sunlu", "PLA", "Very " * 20 + "Red", "#C02020", 1000)
+    tdfp.add("ODD", "Sunlu", "PLA", "Clear", "transparent", 1000)
+    client.post("/api/sync/poll")
+    made = {code_of(world, i): s["filament"] for i, s in world.spools.items()}
+    assert made["TWO"]["multi_color_hexes"] == "C02020,2030C0" and made["TWO"]["multi_color_direction"] == "coaxial"
+    assert "color_hex" not in made["TWO"] and made["BOW"]["multi_color_direction"] == "longitudinal"
+    assert len(made["LONG"]["name"]) <= 64 and made["LONG"]["color_hex"] == "C02020"
+    assert "color_hex" not in made["ODD"] and "multi_color_hexes" not in made["ODD"]
+
+
+def test_a_refusal_says_why():
+    import httpx
+    from app.spoolman import error_text, parse_colors
+    req = httpx.Request("POST", "http://sm/api/v1/filament")
+    res = httpx.Response(422, request=req, json={"detail": [{"loc": ["body", "color_hex"], "msg": "bad", "input": "A,B"}]})
+    assert error_text(httpx.HTTPStatusError("x", request=req, response=res)) == \
+        "HTTP 422 from /api/v1/filament: color_hex: bad (sent 'A,B')"
+    assert error_text(httpx.ConnectError("no route")) == "no route"
+    assert parse_colors("#f00 / 00ff00ff,,x") == ["FF0000", "00FF00"] and parse_colors(None) == []
