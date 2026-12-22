@@ -97,6 +97,14 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             raise HTTPException(502, f"Spoolman unreachable: {exc}")
 
     # ---- API ----------------------------------------------------------------------
+    @app.middleware("http")
+    async def fresh_pages(request: Request, call_next):
+        """Pages are asked for again each time they're opened, so an update shows without a forced refresh."""
+        res = await call_next(request)
+        if res.headers.get("content-type", "").startswith("text/html"):
+            res.headers["Cache-Control"] = "no-cache"
+        return res
+
     @app.get("/health")
     async def health():
         return {"ok": True}

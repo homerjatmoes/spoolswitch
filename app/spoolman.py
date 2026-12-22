@@ -24,12 +24,18 @@ def spool_label(s: dict) -> str:
 
 
 def spool_colors(s: dict) -> list[str]:
-    """Every color of a spool's filament as #RRGGBB: several for a dual-color, gradient or rainbow one."""
+    """Every color of a spool's filament as #RRGGBB, or #RRGGBBAA where it's see-through (00 is clear): several for a dual-color, gradient or rainbow one."""
     f = s.get("filament") or {}
     hexes = [h.strip().lstrip("#") for h in (f.get("multi_color_hexes") or "").split(",") if h.strip()]
     if not hexes and f.get("color_hex"):
         hexes = [f["color_hex"].lstrip("#")]
-    return [f"#{h.upper()}" for h in hexes]
+    return [f"#{_plain(h)}" for h in hexes]
+
+
+def _plain(h: str) -> str:
+    """RRGGBB, or RRGGBBAA for a see-through color: an alpha of FF says nothing."""
+    h = h.upper()
+    return h[:6] if len(h) == 8 and h.endswith("FF") else h
 
 
 def color_direction(s: dict) -> str | None:
@@ -133,7 +139,7 @@ async def find_or_create_vendor(sm: "Spoolman", name: str) -> int:
 
 
 def parse_colors(value: str | list | None) -> list[str]:
-    """The colors 3DFP gives a filament, as RRGGBB: one, or several for a dual-color, gradient or rainbow one. What
+    """The colors 3DFP gives a filament, as RRGGBB (RRGGBBAA if see-through): one, or several for a dual-color, gradient or rainbow one. What
     isn't a color is left out, as Spoolman refuses the whole filament over it."""
     text = ",".join(str(v) for v in value) if isinstance(value, (list, tuple)) else (value or "")
     found = []
@@ -141,8 +147,8 @@ def parse_colors(value: str | list | None) -> list[str]:
         h = part.strip().lstrip("#").upper()
         if re.fullmatch(r"[0-9A-F]{3}", h):
             h = "".join(c * 2 for c in h)
-        if re.fullmatch(r"[0-9A-F]{6}([0-9A-F]{2})?", h) and h[:6] not in found:
-            found.append(h[:6])
+        if re.fullmatch(r"[0-9A-F]{6}([0-9A-F]{2})?", h) and _plain(h) not in found:
+            found.append(_plain(h))
     return found
 
 
@@ -176,7 +182,9 @@ async def find_or_create_filament(sm: "Spoolman", vendor_id: int, name: str, mat
                 and (f.get("material") or "").lower() == material.lower()
                 and (f.get("name") or "").lower() == name.lower()
                 # A multicolor filament has no color_hex, and may have been given its colors by hand: its name tells it.
-                and (f.get("multi_color_hexes") or ((f.get("color_hex") or "").upper() or None) == hexv)):
+                # So does one 3DFP gives no color for. Its opacity may have been set by hand too, so that isn't compared.
+                and (f.get("multi_color_hexes") or not colors
+                     or (f.get("color_hex") or "").lstrip("#").upper()[:6] == (hexv or "")[:6])):
             return f["id"]
     body = {"name": name, "vendor_id": vendor_id, "material": material or "Unknown",
             "density": density_for(material), "diameter": 1.75, "weight": weight}

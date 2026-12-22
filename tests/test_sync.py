@@ -489,3 +489,25 @@ def test_a_refusal_says_why():
         "HTTP 422 from /api/v1/filament: color_hex: bad (sent 'A,B')"
     assert error_text(httpx.ConnectError("no route")) == "no route"
     assert parse_colors("#f00 / 00ff00ff,,x") == ["FF0000", "00FF00"] and parse_colors(None) == []
+
+
+def test_a_filament_fixed_by_hand_is_reused(client, world, tdfp):
+    link_all(client)
+    client.post("/api/sync/poll")
+    tdfp.add("NOCOL1", "Sunlu", "PETG", "Mystery", None, 1000)
+    tdfp.add("CLEAR1", "Sunlu", "PETG", "Clear", "#FFFFFF", 1000)
+    client.post("/api/sync/poll")
+    by_name = {f["name"]: f for f in world.filaments.values()}
+    next(f for n, f in by_name.items() if "Mystery" in n)["color_hex"] = "C02020"      # 3DFP has none
+    next(f for n, f in by_name.items() if "Clear" in n)["color_hex"] = "FFFFFF00"      # opacity set to 0
+    n = len(world.filaments)
+    tdfp.add("NOCOL2", "Sunlu", "PETG", "Mystery", None, 1000)
+    tdfp.add("CLEAR2", "Sunlu", "PETG", "Clear", "#FFFFFF", 1000)
+    tdfp.add("OTHER", "Sunlu", "PETG", "Clear", "#00FF00", 1000)                        # another color is another filament
+    client.post("/api/sync/poll")
+    made = {code_of(world, i): s for i, s in world.spools.items()}
+    assert {"NOCOL2", "CLEAR2", "OTHER"} <= set(made) and len(world.filaments) == n + 1
+    tdfp.add("GLASS", "Sunlu", "PETG", "Glass", "#FFFFFF40", 1000)
+    client.post("/api/sync/poll")
+    glass = next(s for i, s in world.spools.items() if code_of(world, i) == "GLASS")
+    assert glass["filament"]["color_hex"] == "FFFFFF40"

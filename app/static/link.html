@@ -97,7 +97,9 @@ async function api(path, body) {
 }
 const ago = ts => { if (!ts) return 'never'; const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? 'just now' : m < 120 ? m + ' min ago' : Math.round(m / 60) + ' h ago'; };
 // One color, or several: side by side, or running into each other for a gradient.
-const bg = s => { const c = (s.colors || []).filter(x => /^#[0-9A-F]{6}$/i.test(x)), n = c.length;
+const bg = s => { const c = (s.colors || []).filter(x => /^#[0-9A-F]{6}([0-9A-F]{2})?$/i.test(x)), n = c.length;
+  // See-through: the color over a checkerboard, as Spoolman shows it.
+  if (n === 1 && c[0].length === 9) return `linear-gradient(${c[0]},${c[0]}),repeating-conic-gradient(#bbb 0 25%,#fff 0 50%) 0 0/8px 8px`;
   if (n < 2) return esc(c[0] || s.color || s.rgb) || '#555';
   return s.color_direction === 'longitudinal' ? `linear-gradient(90deg,${c.join(',')})`
     : `linear-gradient(90deg,${c.map((x, i) => `${x} ${i * 100 / n}% ${(i + 1) * 100 / n}%`).join(',')})`; };

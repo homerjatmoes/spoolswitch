@@ -155,3 +155,16 @@ def test_multicolor_spools_keep_every_color(client, world):
     assert exported[4]["colors"] == ["#0000FF"] and exported[4]["color_direction"] is None
     item = next(s for s in client.get("/api/spools").json() if s["id"] == 3)
     assert item["colors"] == want and item["color"] == "#C02020"
+
+
+def test_see_through_colors_keep_their_opacity(client, world):
+    world.spools[3]["filament"]["color_hex"] = "FFFFFF00"
+    world.spools[4]["filament"]["color_hex"] = "0000FFFF"
+    out = {s["id"]: s["colors"] for s in client.get("/api/export/spools").json()["spools"]}
+    assert out[3] == ["#FFFFFF00"] and out[4] == ["#0000FF"]
+
+
+def test_pages_are_not_kept_by_the_browser(client):
+    for path in ("/", "/link", "/labels"):
+        assert client.get(path).headers["cache-control"] == "no-cache"
+    assert "cache-control" not in client.get("/api/state").headers

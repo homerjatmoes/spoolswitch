@@ -189,7 +189,7 @@ class LocationMap:
 # ---- colour / matching -----------------------------------------------------------------
 def _hex_rgb(h: str | None):
     h = (h or "").split(",")[0].strip().lstrip("#")
-    if len(h) != 6:
+    if len(h) not in (6, 8):  # 8: with an opacity, which says nothing about the color
         return None
     try:
         return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
