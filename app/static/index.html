@@ -117,7 +117,12 @@ async function api(path, body) {
   return j;
 }
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const sw = c => `<span class="sw" style="background:${esc(c) || '#555'}"></span>`;
+// One color, or several: side by side, or running into each other for a gradient.
+const bg = s => { const c = (s.colors || []).filter(x => /^#[0-9A-F]{6}$/i.test(x)), n = c.length;
+  if (n < 2) return esc(c[0] || s.color || s.rgb) || '#555';
+  return s.color_direction === 'longitudinal' ? `linear-gradient(90deg,${c.join(',')})`
+    : `linear-gradient(90deg,${c.map((x, i) => `${x} ${i * 100 / n}% ${(i + 1) * 100 / n}%`).join(',')})`; };
+const sw = s => `<span class="sw" style="background:${bg(s)}"></span>`;
 
 function toast(msg, err, undoId) {
   $('#toastMsg').textContent = msg; $('#toast').className = err ? 'err' : ''; $('#toast').style.display = 'flex';
@@ -158,7 +163,7 @@ function renderSlots() {
         const sp = s.spool;
         return `<button class="slot ${sel.slot && sel.slot.key === s.key ? 'sel' : ''} ${s.conflict ? 'conf' : ''}" data-key="${esc(s.key)}" data-loc="${esc(s.location)}">
           ${s.active ? '<i class="dot" title="feeding now"></i>' : ''}
-          <b>${esc(s.label)}</b> ${sp ? sw(sp.color) + esc(sp.label) : '<small>empty</small>'}
+          <b>${esc(s.label)}</b> ${sp ? sw(sp) + esc(sp.label) : '<small>empty</small>'}
           <small>${s.conflict ? 'conflict: spools ' + s.conflict.join(', ') : (sp ? '#' + sp.id + (sp.remaining != null ? ' · ' + sp.remaining + ' g' : '') : '')}</small></button>`;
       }).join('') + `</div>${st.note ? `<div class="note">${esc(st.note)}</div>` : ''}</div>`;
   }).join('');
@@ -167,7 +172,7 @@ function renderSlots() {
 
 function renderSpools() {
   $('#spools').innerHTML = spoolsCache.map(s =>
-    `<button class="spool" data-id="${s.id}">${sw(s.color)}<span class="t"><b>${esc(s.label)}</b><small>#${s.id}${s.remaining != null ? ' · ' + s.remaining + ' g' : ''}${s.location ? ' · ' + esc(s.location) : ''}</small></span></button>`).join('')
+    `<button class="spool" data-id="${s.id}">${sw(s)}<span class="t"><b>${esc(s.label)}</b><small>#${s.id}${s.remaining != null ? ' · ' + s.remaining + ' g' : ''}${s.location ? ' · ' + esc(s.location) : ''}</small></span></button>`).join('')
     || '<small>No spools match.</small>';
   document.querySelectorAll('.spool').forEach(b => b.onclick = () => {
     const s = spoolsCache.find(x => x.id == b.dataset.id); setSpool(s);
@@ -203,7 +208,7 @@ function confirmScan({what, big, color, now, yes}) {
   return new Promise(resolve => {
     $('#cfWhat').textContent = what; $('#cfNow').textContent = now; $('#cfYes').textContent = yes;
     const b = $('#cfLoc'); b.className = 'big' + (color !== undefined ? ' sp' : ''); b.textContent = '';
-    if (color !== undefined) { const d = document.createElement('span'); d.className = 'dot'; d.style.background = color || 'transparent'; b.append(d); }
+    if (color !== undefined) { const d = document.createElement('span'); d.className = 'dot'; d.style.background = color; b.append(d); }
     b.append(document.createTextNode(big));
     $('#confirm').style.display = 'flex'; if (navigator.vibrate) navigator.vibrate(30);
     const done = ok => { $('#confirm').style.display = 'none'; $('#cfYes').onclick = $('#cfNo').onclick = null; resolve(ok); };
@@ -238,7 +243,7 @@ async function handleText(text, fromCam) {
         const sp = r.spool, bits = ['#' + sp.id];
         if (sp.remaining != null) bits.push(sp.remaining + ' g');
         bits.push(sp.location ? 'now at ' + sp.location : 'no location');
-        const ok = await confirmScan({what: 'Camera read a spool label', big: sp.label, color: sp.color, now: bits.join(' · '), yes: 'Use this spool'});
+        const ok = await confirmScan({what: 'Camera read a spool label', big: sp.label, color: bg(sp), now: bits.join(' · '), yes: 'Use this spool'});
         quiet = {text, until: Date.now() + 8000};
         if (!ok) return;
       } else if (navigator.vibrate) navigator.vibrate(30);

@@ -26,6 +26,7 @@ import httpx
 
 from .config import Printer, Settings, norm
 from .slots import SlotMap
+from .spoolman import color_direction, spool_colors
 from .spoolman import (Spoolman, archive_spool, create_spool, extra_value, find_or_create_filament,
                        find_or_create_vendor, spool_label)
 from .tdfp import Tdfp, TdfpError, error_text
@@ -227,7 +228,8 @@ def match_score(t: dict, s: dict, tolerance: float, same=same_location) -> float
     if not mat_t or not mat_s or not (mat_t.startswith(mat_s) or mat_s.startswith(mat_t)):
         return 0
     score = 4.0
-    de = delta_e(t.get("rgb"), f.get("color_hex"))
+    # 3DFP names one color of a multicolor filament: the nearest of Spoolman's is the one to compare.
+    de = min((d for c in spool_colors(s) if (d := delta_e(t.get("rgb"), c)) is not None), default=None)
     name_hit = norm(t.get("color")) and norm(t.get("color")) in norm(f.get("name"))
     if de is not None:
         if de > tolerance and not name_hit:
@@ -786,8 +788,8 @@ def _t_summary(t: dict) -> dict:
 
 
 def _s_summary(s: dict) -> dict:
-    f = s.get("filament") or {}
-    hexv = f.get("color_hex") or ""
-    return {"id": s["id"], "label": spool_label(s), "rgb": f"#{hexv}" if hexv else "",
+    colors = spool_colors(s)
+    return {"id": s["id"], "label": spool_label(s), "rgb": colors[0] if colors else "", "colors": colors,
+            "color_direction": color_direction(s),
             "remaining": round(s["remaining_weight"]) if s.get("remaining_weight") is not None else None,
             "location": s.get("location") or ""}

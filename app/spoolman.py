@@ -22,13 +22,31 @@ def spool_label(s: dict) -> str:
     return " ".join(out) or f"Spool {s.get('id')}"
 
 
-def summarize(s: dict) -> dict:
+def spool_colors(s: dict) -> list[str]:
+    """Every color of a spool's filament as #RRGGBB: several for a dual-color, gradient or rainbow one."""
     f = s.get("filament") or {}
-    color = f.get("color_hex") or ""
+    hexes = [h.strip().lstrip("#") for h in (f.get("multi_color_hexes") or "").split(",") if h.strip()]
+    if not hexes and f.get("color_hex"):
+        hexes = [f["color_hex"].lstrip("#")]
+    return [f"#{h.upper()}" for h in hexes]
+
+
+def color_direction(s: dict) -> str | None:
+    """How several colors lie: "coaxial" side by side along the strand, "longitudinal" one after another (a gradient).
+    None for a single color, or where Spoolman doesn't say."""
+    if len(spool_colors(s)) < 2:
+        return None
+    return (s.get("filament") or {}).get("multi_color_direction") or None
+
+
+def summarize(s: dict) -> dict:
+    colors = spool_colors(s)
     return {
         "id": s["id"],
         "label": spool_label(s),
-        "color": f"#{color.lstrip('#')}" if color else "",
+        "color": colors[0] if colors else "",
+        "colors": colors,
+        "color_direction": color_direction(s),
         "remaining": round(s["remaining_weight"]) if s.get("remaining_weight") is not None else None,
         "location": s.get("location") or "",
     }
@@ -120,7 +138,8 @@ async def find_or_create_filament(sm: "Spoolman", vendor_id: int, name: str, mat
         if ((f.get("vendor") or {}).get("id") == vendor_id
                 and (f.get("material") or "").lower() == (material or "").lower()
                 and (f.get("name") or "").lower() == (name or "").lower()
-                and ((f.get("color_hex") or "").upper() or None) == hexv):
+                # Given its several colors by hand, a filament has no color_hex: its name is what tells it then.
+                and (f.get("multi_color_hexes") or ((f.get("color_hex") or "").upper() or None) == hexv)):
             return f["id"]
     body = {"name": name, "vendor_id": vendor_id, "material": material or "Unknown",
             "density": density_for(material), "diameter": 1.75, "weight": weight}

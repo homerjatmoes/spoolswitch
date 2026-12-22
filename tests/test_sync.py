@@ -444,3 +444,22 @@ def test_printer_renamed_in_3dfp_is_relearned(client, world, tdfp):
     assert tdfp.spools["CCC333"]["location"] == "QIDI Q2 Basement AMS Slot 3"
     log = " ".join(l["msg"] for l in client.get("/api/sync").json()["log"])
     assert "QIDI Q2 Basement AMS Slot {n}" in log and "retry" in log
+
+
+def test_multicolor_filament_matches_and_is_reused(client, world, tdfp):
+    from app.sync import match_score
+    f = {"name": "Silk Red Blue", "material": "PLA", "vendor": {"name": "Sunlu"}, "multi_color_hexes": "C02020,2030C0"}
+    t = {"brand": "Sunlu", "material": "PLA", "color": "Dual", "rgb": "#2030C0"}
+    assert match_score(t, {"id": 1, "filament": f}, 8) > 0
+    assert match_score({**t, "rgb": "#00FF00"}, {"id": 1, "filament": f}, 8) == 0
+    link_all(client)
+    client.post("/api/sync/poll")
+    tdfp.add("DUAL1", "Sunlu", "PLA", "Red Blue", "#C02020", 1000, mtype="Silk")
+    client.post("/api/sync/poll")
+    fid = next(i for i, x in world.filaments.items() if "Red Blue" in x["name"])
+    world.filaments[fid].pop("color_hex")
+    world.filaments[fid]["multi_color_hexes"] = "C02020,2030C0"      # given its colors by hand
+    n = len(world.filaments)
+    tdfp.add("DUAL2", "Sunlu", "PLA", "Red Blue", "#C02020", 1000, mtype="Silk")
+    client.post("/api/sync/poll")
+    assert any(code_of(world, i) == "DUAL2" for i in world.spools) and len(world.filaments) == n

@@ -97,7 +97,12 @@ async function api(path, body) {
 }
 const ago = ts => { if (!ts) return 'never'; const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 1 ? 'just now' : m < 120 ? m + ' min ago' : Math.round(m / 60) + ' h ago'; };
 const tSp = t => `<div class="sp"><span class="sw" style="background:${esc(t.rgb) || '#555'}"></span><span class="t"><b>${esc(t.brand)} ${esc(t.material)} ${esc(t.color)}</b><small>3DFP ${esc(t.code)}${t.remaining != null ? ' · ' + t.remaining + ' g' : ''} · ${esc(t.location)}</small></span></div>`;
-const sSp = s => `<div class="sp"><span class="sw" style="background:${esc(s.rgb) || '#555'}"></span><span class="t"><b>${esc(s.label)}</b><small>Spoolman #${s.id}${s.remaining != null ? ' · ' + s.remaining + ' g' : ''}${s.location ? ' · ' + esc(s.location) : ''}</small></span></div>`;
+// One color, or several: side by side, or running into each other for a gradient.
+const bg = s => { const c = (s.colors || []).filter(x => /^#[0-9A-F]{6}$/i.test(x)), n = c.length;
+  if (n < 2) return esc(c[0] || s.color || s.rgb) || '#555';
+  return s.color_direction === 'longitudinal' ? `linear-gradient(90deg,${c.join(',')})`
+    : `linear-gradient(90deg,${c.map((x, i) => `${x} ${i * 100 / n}% ${(i + 1) * 100 / n}%`).join(',')})`; };
+const sSp = s => `<div class="sp"><span class="sw" style="background:${bg(s)}"></span><span class="t"><b>${esc(s.label)}</b><small>Spoolman #${s.id}${s.remaining != null ? ' · ' + s.remaining + ' g' : ''}${s.location ? ' · ' + esc(s.location) : ''}</small></span></div>`;
 let cand = null;
 
 async function loadStatus() {

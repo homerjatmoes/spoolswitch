@@ -16,6 +16,7 @@ from . import labels
 from .config import Settings, load_settings
 from .slots import SlotMap, build_assignments, parse_scan
 from .spoolman import Spoolman, extra_value, summarize
+from .spoolman import color_direction, spool_colors
 from .switch import History, SwitchError, Switcher
 from .sync import Sync, SyncDB
 from .tdfp import Tdfp, TdfpError
@@ -151,9 +152,6 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         out = []
         for s in await _spools():
             f = s.get("filament") or {}
-            hexes = [h.strip().lstrip("#") for h in (f.get("multi_color_hexes") or "").split(",") if h.strip()]
-            if not hexes and f.get("color_hex"):
-                hexes = [f["color_hex"].lstrip("#")]
             rem = s.get("remaining_weight")
             init = s.get("initial_weight") or f.get("weight")
             out.append({
@@ -161,7 +159,8 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                 "brand": ((f.get("vendor") or {}).get("name") or "").strip(),
                 "material": (f.get("material") or "").strip(),
                 "name": (f.get("name") or "").strip(),
-                "colors": [f"#{h.upper()}" for h in hexes],
+                "colors": spool_colors(s),
+                "color_direction": color_direction(s),
                 "remaining_g": round(rem) if rem is not None else None,
                 "initial_g": round(init) if init else None,
                 "location": s.get("location") or "",

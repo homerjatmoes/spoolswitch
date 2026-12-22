@@ -141,5 +141,17 @@ def test_export_spools(client):
     ids = [s["id"] for s in r["spools"]]
     assert ids == sorted(ids) and set(ids) == {1, 2, 3, 4, 5}       # archived left out
     s1 = r["spools"][0]
-    assert set(s1) == {"id", "brand", "material", "name", "colors", "remaining_g", "initial_g", "location", "code"}
+    assert set(s1) == {"id", "brand", "material", "name", "colors", "color_direction", "remaining_g", "initial_g", "location", "code"}
     assert s1["brand"] and s1["material"] and s1["colors"][0].startswith("#") and s1["location"] == "Q2 1"
+
+
+def test_multicolor_spools_keep_every_color(client, world):
+    f = world.spools[3]["filament"]
+    f.pop("color_hex")
+    f.update(multi_color_hexes="C02020,2030C0", multi_color_direction="longitudinal")
+    want = ["#C02020", "#2030C0"]
+    exported = {s["id"]: s for s in client.get("/api/export/spools").json()["spools"]}
+    assert exported[3]["colors"] == want and exported[3]["color_direction"] == "longitudinal"
+    assert exported[4]["colors"] == ["#0000FF"] and exported[4]["color_direction"] is None
+    item = next(s for s in client.get("/api/spools").json() if s["id"] == 3)
+    assert item["colors"] == want and item["color"] == "#C02020"
