@@ -1,58 +1,77 @@
 <p align="center"><img src="app/static/icons/icon-192.png" width="96" alt="SpoolSwitch"></p>
 
-# SpoolSwitch - stage 1
+# SpoolSwitch
 
 Scan a slot label, scan a spool, done. Spoolman's Location field is the source of truth for
 "which spool is in which slot"; the watcher module posts the active slot's spool to each
-printer's Moonraker so native Spoolman usage tracking charges the right spool.
+printer's Moonraker so native Spoolman usage tracking charges the right spool. Optionally keeps
+[3D Filament Profiles](https://3dfilamentprofiles.com) (3DFP) in step through its API.
 
-- Stage 1: watcher module, slot QR labels, scan-to-switch web page (Spoolman).
-- Stage 2: 3D Filament Profiles (3DFP) link wizard and sync through the 3DFP API.
-- Stage 3 (later): automatic assignment from box data, NFC readers.
+- Stage 1: watcher module, slot QR labels, scan-to-switch web page (Spoolman). Done.
+- Stage 2: 3DFP link wizard and sync through the 3DFP API. Done.
+- Stage 3 (parked): automatic assignment from box data. The QIDI Box and Creality CFS Lite don't report a
+  per-spool tag ID, so there is nothing reliable to match on. `scripts/capture_slots.py` records what a
+  printer reports; run it again after firmware updates.
+
+Works with Klipper/Moonraker printers that use Moonraker's Spoolman integration: QIDI (Q2, Plus 5, with QIDI Box)
+and Creality (SPARKX i7 with CFS Lite) are built in.
 
 ## Deploy (Unraid, Compose Manager Plus)
 1. In Compose Manager Plus, add a stack and paste `compose.yaml` from this repo. It builds straight from
    GitHub (`context: https://github.com/homerjatmoes/spoolswitch.git#main`), so nothing needs copying.
    If the repo is private, Docker needs a token: use
    `https://<user>:<token>@github.com/homerjatmoes/spoolswitch.git#main` (read-only fine-grained token).
-2. On first start the app writes a starter `/mnt/user/appdata/spoolswitch/config.yaml` (from `app/config.yaml.example`) if none exists. Check the printer IPs and aliases in it, then restart the stack.
-3. Put `.env` (from `.env.example`) next to the stack's `compose.yaml` and set `PUBLIC_URL` to the HTTPS address you will give the reverse proxy.
-4. Add a reverse-proxy host for `PUBLIC_URL` -> `http://<SpoolSwitch IP>:8099` (phone camera needs HTTPS).
+2. Change the container's `ipv4_address` in `compose.yaml` to a free address on your LAN, outside DHCP.
+3. Put `.env` (from `.env.example`) next to the stack's `compose.yaml`. `SPOOLMAN_URL` is required (the app
+   won't start without it); set `PUBLIC_URL` to the HTTPS address you will give the reverse proxy.
+4. On first start the app writes a starter `/mnt/user/appdata/spoolswitch/config.yaml` (from `app/config.yaml.example`) if none exists. Put your printers' names, aliases and Moonraker IPs in it, then restart the stack.
+5. Add a reverse-proxy host for `PUBLIC_URL` -> `http://<SpoolSwitch IP>:8099` (phone camera needs HTTPS).
    The container has its own LAN IP on Unraid's custom network (`br0` in `compose.yaml`). If Spoolman or the
    reverse proxy runs on the Unraid host's own IP, turn on Settings > Docker > "Host access to custom networks",
    or the container and the host can't reach each other.
-5. Stop the old `spoolman-watcher` container (this app replaces it; running both just double-posts), then start the stack with a rebuild (`docker compose up -d --build`).
-6. Open `PUBLIC_URL/labels` and print the slot labels (40 x 30 mm, 203 dpi, for Phomemo/Labelife). Downloads: each label as PDF or PNG, one PDF per printer, or one PDF of all labels. PDFs have one exactly-40 x 30 mm label per page, so Labelife can print them in bulk at 100%. Stick one by each slot.
+6. Stop the old `spoolman-watcher` container (this app replaces it; running both just double-posts), then start the stack with a rebuild (`docker compose up -d --build`).
+7. Open **Slot labels** (`PUBLIC_URL/labels`) and print the slot labels (40 x 30 mm, 203 dpi, for Phomemo/Labelife). Downloads: each label as PDF or PNG, one PDF per printer, or one PDF of all labels. PDFs have one exactly-40 x 30 mm label per page, so Labelife can print them in bulk at 100%. Stick one by each slot.
 
    ![The slot labels page: one group per printer, each label downloadable as PDF or PNG](docs/labels-page.png)
-7. To update after a push to GitHub: `docker compose build --no-cache && docker compose up -d`.
+8. To update after a push to GitHub: rebuild the stack (`docker compose build --no-cache && docker compose up -d`).
+   Pages and scripts are served so a normal reload picks up the new version; the version shows under the header.
 
 No login: keep it LAN-only or behind your proxy's auth.
 
 ## Using it
 
 <p>
-  <img src="docs/phone-main.png" width="300" alt="Main page on a phone: pick a slot, then a spool; each printer's slots show what's loaded">
+  <img src="docs/phone-main.png" width="260" alt="Slots tab on a phone: pick a slot, then a spool; each printer's slots show what's loaded">
   &nbsp;
-  <img src="docs/phone-confirm-slot.png" width="300" alt="A slot label read by the camera asks for confirmation before it's used">
+  <img src="docs/phone-confirm-slot.png" width="260" alt="A slot label read by the camera asks for confirmation before it's used">
+  &nbsp;
+  <img src="docs/phone-confirm-spool.png" width="260" alt="A spool label read by the camera shows the spool's color, weight and location and asks for confirmation">
 </p>
 
 <sub>Screenshots from the app running against its test data (`python -m tests.devserver`).</sub>
 
+- Every page has the same header: tabs for **Slots** (switching), **3DFP sync** and **Slot labels**, the app
+  version, and, with a 3DFP key set, this month's API requests left (see below).
 - On a phone, use "Add to Home Screen" to get the SpoolSwitch icon and a full-screen app.
 - Scan the slot label (or tap the slot), then scan the spool (Spoolman QR `web+spoolman:s-<id>`, or its 3DFP label) or pick it from the list. Order doesn't matter; it applies as soon as both are known and offers Undo.
 - The spool currently in that slot goes to `PARK_LOCATION`. `previous` makes it take the incoming spool's old shelf spot.
 - A 3DFP label the app hasn't seen asks you to pick the spool once; the code is stored in Spoolman extra field `tdfp_code` and later scans resolve by themselves. (Stage 2's link wizard uses the same field.)
-- A slot or spool label read by the **camera** asks "Use this slot" / "Use this spool" first (with the spool's color, weight and where it is now), since labels sit close together on a box or shelf and a neighbor's is easily read by mistake (right picture). A new 3DFP label asks too. After an answer, the same label is ignored for 8 s, and a frame with several labels in it is skipped. Tapping a slot, picking a spool from the list or typing a code doesn't ask.
+- A slot or spool label read by the **camera** asks "Use this slot" / "Use this spool" first (with the spool's color, weight and where it is now), since labels sit close together on a box or shelf and a neighbor's is easily read by mistake (middle and right pictures). A new 3DFP label asks too. After an answer, the same label is ignored for 8 s, and a frame with several labels in it is skipped. Tapping a slot, picking a spool from the list or typing a code doesn't ask.
 - Slot QR codes open `PUBLIC_URL/s/<printer>-<slot>`, so the phone's stock camera app also works: it opens the page with the slot preselected.
 
-## 3DFP sync (stage 2)
+## 3DFP sync
+
+<img src="docs/phone-sync.png" width="300" alt="3DFP sync tab: status, collapsible activity log, slot mapping">
+
 1. Put your key in the stack's `.env` as `TDFP_API_KEY=3dfp_...` and restart. Never commit it.
 2. Your 3DFP printers keep their AMS-style slots (e.g. "Q2 AMS ... Slot 1"). SpoolSwitch learns each printer's
    3DFP slot names from spools 3DFP already has loaded there and shows the result under **Slot mapping** on
    `/link` (Den C = the Den's Slot 3). A printer with nothing loaded in 3DFP isn't mapped and is never written to:
    load one spool into it in 3DFP and press **Sync now**, or set `tdfp_slot: "<exact 3DFP name> Slot {n}"` for
    it in `config.yaml`. Shelf names you use in Spoolman (other than "Shelf") must exist in 3DFP My Locations.
+   If you rename a printer or move an AMS to another printer in 3DFP (its slots follow), SpoolSwitch relearns
+   the names: when 3DFP refuses a slot name it re-reads the full list and retries once, and it re-reads it
+   daily anyway. The new name must still contain the printer's name or an alias from `config.yaml`.
 3. Open **3DFP sync** (`/link`). It matches 3DFP spools to Spoolman spools by brand, material and color
    (remaining weight tells identical spools apart). Untick wrong pairs, pick or create the rest, press **Link**.
 
@@ -67,8 +86,29 @@ What stays in step after that:
 | Archived in Spoolman | set to 0 g in 3DFP (3DFP then moves it to Empty) | next poll |
 
 Spools already in 3DFP when you ran the wizard are never auto-created; link them in the wizard.
-Request use: one call per poll plus one per batch of up to 50 changes (switch, weights). At the default
-2-hour poll that's a few hundred calls a month; the status card on `/link` counts them.
+
+The **Status** card on the 3DFP sync tab shows the last poll and weight push; its **Activity log** is collapsed
+and its label turns yellow while it holds a warning or error from the last 24 hours. **Sync now** polls at once
+(use it after adding spools in 3DFP).
+
+### API requests
+
+3DFP counts requests (HTTP calls), not spools: one list call returns every spool, and one update call carries up
+to 50 spools. The quota resets at 00:00 UTC on the 1st. The header shows what 3DFP reports is left this month:
+green, yellow from 200 left, red from 10% left.
+
+| What | Requests |
+|---|---|
+| Poll for changes (`TDFP_POLL_MINUTES`, default 120) | 12 a day at the default |
+| Full re-read for renamed printers/slots | 1 a day |
+| Weights (`TDFP_WEIGHT_PUSH`): `after_print` | 1 per print end that changed a weight, plus the daily check |
+| Each slot change (switch/undo) | 1 |
+| Scanning a 3DFP label SpoolSwitch hasn't seen | 1 |
+
+Roughly 13 a day idle (about 400 a month), more with heavy printing and swapping. For the fewest requests, use
+`TDFP_POLL_MINUTES=1440` and `TDFP_WEIGHT_PUSH=daily` (about 3 a day plus one per slot change) and press
+**Sync now** after adding spools. When the quota runs out, Spoolman and the printers keep working; 3DFP
+catches up after the reset.
 
 ## Watcher rules (same as active_spool_watcher v2)
 - Location `<alias or name> <slot>` (case/space/hyphen-insensitive; 1-4 QIDI, A-D or 1-4 Creality) maps a spool to a slot. Two spools claiming one slot: neither is used, warned once.
@@ -76,12 +116,12 @@ Request use: one call per poll plus one per batch of up to 50 changes (switch, w
 - Skips printers whose Moonraker Spoolman isn't connected; unmapped/no active slot leaves the current spool alone; transient failures retry quietly.
 - `slots_fallback` in `config.yaml` covers slots no spool claims by Location.
 
-## Dev
-`pip install -r requirements-dev.txt && pytest` (fake Spoolman + Moonraker, no network).
-`CONFIG_FILE=./config.yaml DATA_DIR=./data python -m app.main`
-
 ## Read-only export for other tools
 
 `GET /api/export/spools` lists the active (not archived) Spoolman spools as
 `{"source": "spoolswitch", "version": 1, "spools": [{id, brand, material, name, colors, remaining_g, initial_g, location, code}]}`.
 It changes nothing. The Thingport tool [thingport-spoolswitch-shelf](https://github.com/homerjatmoes/thingport-spoolswitch-shelf) syncs its shelf from it.
+
+## Dev
+`pip install -r requirements-dev.txt && pytest` (fake Spoolman + Moonraker, no network).
+`CONFIG_FILE=./config.yaml DATA_DIR=./data python -m app.main`
