@@ -13,9 +13,10 @@
 #top .quota.ok{border-color:#4ade80;color:#4ade80}#top .quota.ok b{color:#4ade80}
 #top .quota.low{border-color:#facc15;color:#facc15}#top .quota.low b{color:#facc15}
 #top .quota.out{border-color:var(--bad);color:var(--bad)}#top .quota.out b{color:var(--bad)}
-#top nav{display:flex;gap:4px;margin-top:12px;border-bottom:1px solid var(--line);overflow-x:auto}
+#top nav{display:flex;gap:4px;margin-top:12px;border-bottom:1px solid var(--line);overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+#top nav::-webkit-scrollbar{display:none}
 #top nav a{padding:9px 14px;color:var(--dim);text-decoration:none;font-size:15px;font-weight:600;white-space:nowrap;
-  border-bottom:3px solid transparent;margin-bottom:-1px}
+  border-bottom:3px solid transparent}
 #top nav a:hover{color:var(--fg)}
 #top nav a[aria-current=page]{color:var(--acc);border-bottom-color:var(--acc)}`;
   const top = document.getElementById("top");
