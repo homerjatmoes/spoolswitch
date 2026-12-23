@@ -119,8 +119,10 @@ catches up after the reset.
 ## Read-only export for other tools
 
 `GET /api/export/spools` lists the active (not archived) Spoolman spools as
-`{"source": "spoolswitch", "version": 1, "spools": [{id, brand, material, name, colors, remaining_g, initial_g, location, code}]}`.
-It changes nothing. The Thingport tool [thingport-spoolswitch-shelf](https://github.com/homerjatmoes/thingport-spoolswitch-shelf) syncs its shelf from it.
+`{"source": "spoolswitch", "version": 1, "spools": [{id, brand, material, name, colors, color_direction, remaining_g, initial_g, location, code}]}`.
+`colors` has every color of the filament (several for dual-color, gradient or rainbow spools) as `#RRGGBB`, or
+`#RRGGBBAA` for see-through filament (`00` is clear). `color_direction` is `coaxial` (side by side) or
+`longitudinal` (one after another, a gradient) for multicolor filament, otherwise `null`. It changes nothing. The Thingport tool [thingport-spoolswitch-shelf](https://github.com/homerjatmoes/thingport-spoolswitch-shelf) syncs its shelf from it.
 
 ## Dev
 `pip install -r requirements-dev.txt && pytest` (fake Spoolman + Moonraker, no network).
