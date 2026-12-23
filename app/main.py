@@ -102,8 +102,9 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     async def fresh_pages(request: Request, call_next):
         """Pages are asked for again each time they're opened, so an update shows without a forced refresh."""
         res = await call_next(request)
-        if res.headers.get("content-type", "").startswith("text/html"):
-            res.headers["Cache-Control"] = "no-cache"
+        ctype = res.headers.get("content-type", "")
+        if ctype.startswith("text/html") or (request.url.path.startswith("/static/") and request.url.path.endswith((".js", ".css"))):
+            res.headers["Cache-Control"] = "no-cache"   # scripts too: a page update often comes with one
         return res
 
     @app.get("/health")
