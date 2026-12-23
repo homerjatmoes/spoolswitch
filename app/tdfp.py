@@ -10,6 +10,7 @@ Docs: https://3dfilamentprofiles.com/docs/api
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import logging
 from typing import Any
@@ -118,6 +119,32 @@ class Tdfp:
             for upd, res in zip(chunk, data + [{}] * (len(chunk) - len(data))):
                 out.append({"short_code": upd["short_code"], **(res or {})})
         return out
+
+
+def conflict_occupant(item: dict, known: set[str], own: str) -> str | None:
+    """The spool a location_conflict says is already in the slot (3DFP 2.379 returns it with the error). Its exact
+    field isn't documented, so take a `short_code` anywhere in the error, else a known spool code in its text."""
+    err = item.get("error")
+    if not isinstance(err, dict):
+        return None
+    found: list[str] = []
+
+    def walk(v):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if k == "short_code" and isinstance(x, str):
+                    found.append(x.upper())
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    walk(err)
+    if not found:
+        import re
+        words = {w.upper() for w in re.findall(r"[A-Za-z0-9]{5,}", json.dumps(err))}
+        found = [w for w in words if w in known]
+    found = [c for c in found if c != own.upper()]
+    return found[0] if len(set(found)) == 1 else None
 
 
 def error_text(item: dict) -> str | None:

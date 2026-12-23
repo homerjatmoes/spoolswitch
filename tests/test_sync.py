@@ -523,3 +523,36 @@ def test_quota_headers_kept(client, world, tdfp):
     client.post("/api/sync/poll")
     q = client.get("/api/meta").json()["tdfp"]["quota"]
     assert q["limit"] == 1000 and q["remaining"] == 824 and q["used"] == 176 and not q["reset_since"]
+
+
+def test_occupied_slot_in_3dfp_is_cleared_when_spoolman_has_that_spool_elsewhere(client, world, tdfp):
+    link_all(client)
+    c3, c5 = code_of(world, 3), code_of(world, 5)
+    assert c3 and c5
+    tdfp.spools[c5]["location"] = "Q2 AMS Slot 3"          # 3DFP is behind: Spoolman has #5 in Drawer 2
+    r = client.post("/api/switch", json={"slot": "Q2 3", "spool_id": 3}).json()
+    assert r["ok"]
+    assert tdfp.spools[c3]["location"].lower() == "q2 ams slot 3"
+    assert tdfp.spools[c5]["location"].lower() == "drawer 2"
+    log = " ".join(l["msg"] for l in client.get("/api/sync").json()["log"])
+    assert f"3DFP had {c5}" in log
+
+
+def test_occupied_slot_by_unlinked_spool_is_reported(client, world, tdfp):
+    link_all(client)
+    c3 = code_of(world, 3)
+    tdfp.add("ZZZ999", "Other", "PLA", "Green", "#00FF00", location="Q2 AMS Slot 3")
+    client.post("/api/switch", json={"slot": "Q2 3", "spool_id": 3})
+    assert tdfp.spools[c3]["location"].lower() != "q2 ams slot 3"
+    assert tdfp.spools["ZZZ999"]["location"] == "Q2 AMS Slot 3"
+    log = " ".join(l["msg"] for l in client.get("/api/sync").json()["log"])
+    assert "already holds ZZZ999" in log and "isn't linked" in log
+
+
+def test_conflict_occupant_shapes():
+    from app.tdfp import conflict_occupant
+    item = {"short_code": "AAA111", "error": {"code": "location_conflict", "message": "x", "spool": {"short_code": "bbb222"}}}
+    assert conflict_occupant(item, set(), "AAA111") == "BBB222"
+    item = {"short_code": "AAA111", "error": {"code": "location_conflict", "message": "Slot 3 already holds CCC333"}}
+    assert conflict_occupant(item, {"CCC333", "AAA111"}, "AAA111") == "CCC333"
+    assert conflict_occupant({"short_code": "A", "error": {"code": "location_conflict", "message": "full"}}, {"B"}, "A") is None

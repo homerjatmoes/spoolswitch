@@ -29,7 +29,7 @@ from .slots import SlotMap
 from .spoolman import color_direction, error_text, parse_colors, spool_colors
 from .spoolman import (Spoolman, archive_spool, create_spool, extra_value, find_or_create_filament,
                        find_or_create_vendor, spool_label)
-from .tdfp import Tdfp, TdfpError, error_text
+from .tdfp import conflict_occupant, Tdfp, TdfpError, error_text
 
 log = logging.getLogger("spoolswitch.sync")
 SHELF = "shelf"  # 3DFP's name for "no location"
@@ -418,7 +418,38 @@ class Sync:
                     if ok and val != sent:
                         retry.append({"short_code": code, "location": val})
             if retry:
-                await self._patch(retry, "location (retry with relearned names)")
+                res = res + await self._patch(retry, "location (retry with relearned names)")
+        await self._resolve_conflicts(res, updates, sm, code_of)
+
+    async def _resolve_conflicts(self, res: list[dict], updates: list[dict], sm: dict, code_of: dict) -> None:
+        """3DFP 2.379: a move into an AMS slot that already holds a spool fails with location_conflict and names
+        the spool that's there. When Spoolman has that spool somewhere else, 3DFP is just behind: move it there
+        in 3DFP, then retry the move once. If Spoolman also has it in that slot, say so and leave it."""
+        spool_of = {c.upper(): sid for sid, c in code_of.items()}
+        fix, retry = [], []
+        for r in res:
+            if "location_conflict" not in (error_text(r) or ""):
+                continue
+            mine = r["short_code"].upper()
+            sent = next((u["location"] for u in updates if self._real(u["short_code"]).upper() == mine), None)
+            occ = conflict_occupant(r, set(spool_of) | {s["short_code"].upper() for s in self.db.cache_all()
+                                                       if s.get("short_code")}, mine)
+            if not occ or sent is None:
+                continue
+            sid = spool_of.get(occ)
+            where = (sm.get(sid) or {}).get("location") if sid else None
+            ok, val = self.locmap.to_tdfp(where) if where is not None else (False, None)
+            if ok and (val or "shelf").strip().lower() != sent.strip().lower():
+                fix.append({"short_code": occ, "location": val})
+                retry.append({"short_code": mine, "location": sent})
+                self.note("info", f"3DFP had {occ} in '{sent}'; Spoolman has it at '{where}': moving it there first")
+            else:
+                why = (f"Spoolman also has spool #{sid} at '{where}': two spools claim that slot" if sid
+                       else "that spool isn't linked to Spoolman")
+                self.note("warning", f"3DFP slot '{sent}' already holds {occ}; {why}. Move one of them in 3DFP or Spoolman")
+        if fix:
+            await self._patch(fix, "location (clearing an occupied slot)")
+            await self._patch(retry, "location (retry after clearing the slot)")
 
     async def refresh_names(self, why: str) -> None:
         """Full spool list (one request) into the cache, then relearn 3DFP slot names. The changes-only poll

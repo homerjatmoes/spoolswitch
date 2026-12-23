@@ -144,7 +144,7 @@ class Fake3DFP:
 
     def add(self, code, brand, material, color, rgb, remaining=750, location=None, external_id=None, mtype="Basic"):
         self.spools[code] = {"short_code": code, "brand": brand, "material": material, "material_type": mtype,
-                             "color": color, "rgb": rgb, "location": location or "Shelf", "remaining_grams": remaining,
+                             "color": color, "rgb": rgb, "location": location or "Shelf", "location_code": "LOC" + code[:4], "remaining_grams": remaining,
                              "external_id": external_id, "other_tag_ids": [], "filament_id": 100,
                              "updated_at": self.now()}
 
@@ -190,9 +190,13 @@ class Fake3DFP:
                 key = loc.strip().lower()
                 if key not in self.locations:
                     return {"short_code": s["short_code"], "error": {"code": "invalid_location", "message": loc}}
-                if key in self.slot_locations and any(
-                        o is not s and (o["location"] or "").lower() == key for o in self.spools.values()):
-                    return {"short_code": s["short_code"], "error": {"code": "location_conflict", "message": "occupied"}}
+                occ = next((o for o in self.spools.values()
+                            if o is not s and (o["location"] or "").lower() == key), None)
+                if key in self.slot_locations and occ:
+                    # 3DFP 2.379 names the spool that's already there
+                    return {"short_code": s["short_code"], "error": {
+                        "code": "location_conflict", "message": f"{loc} already holds {occ['short_code']}",
+                        "spool": {"short_code": occ["short_code"], "location": occ["location"]}}}
             s["location"] = loc if loc is not None else "Shelf"
         for k in ("remaining_grams", "external_id"):
             if k in u:
