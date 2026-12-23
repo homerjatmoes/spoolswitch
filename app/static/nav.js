@@ -1,0 +1,48 @@
+// Shared header for every page: brand, version, this month's 3DFP requests left, and the page tabs.
+// A page puts <div id="top" data-tab="slots|sync|labels"></div> where the header goes and loads this file.
+(() => {
+  const TABS = [["slots", "/", "Slots"], ["sync", "/link", "3DFP sync"], ["labels", "/labels", "Slot labels"]];
+  const css = `
+#top{margin:0 0 14px}
+#top .tb-bar{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#top .tb-brand{display:flex;align-items:center;gap:10px;color:inherit;text-decoration:none;font-size:26px;font-weight:700}
+#top .tb-brand img{width:36px;height:36px}#top .tb-brand em{font-style:normal;color:var(--hot)}
+#top .tb-meta{display:flex;flex-direction:column;align-items:flex-end;gap:3px;font-size:12px;color:var(--dim);text-align:right}
+#top .quota{border:1px solid var(--line);border-radius:999px;padding:2px 9px;white-space:nowrap}
+#top .quota b{color:var(--fg);font-weight:600}
+#top .quota.ok{border-color:#4ade80;color:#4ade80}#top .quota.ok b{color:#4ade80}
+#top .quota.low{border-color:#facc15;color:#facc15}#top .quota.low b{color:#facc15}
+#top .quota.out{border-color:var(--bad);color:var(--bad)}#top .quota.out b{color:var(--bad)}
+#top nav{display:flex;gap:4px;margin-top:12px;border-bottom:1px solid var(--line);overflow-x:auto}
+#top nav a{padding:9px 14px;color:var(--dim);text-decoration:none;font-size:15px;font-weight:600;white-space:nowrap;
+  border-bottom:3px solid transparent;margin-bottom:-1px}
+#top nav a:hover{color:var(--fg)}
+#top nav a[aria-current=page]{color:var(--acc);border-bottom-color:var(--acc)}`;
+  const top = document.getElementById("top");
+  if (!top) return;
+  const style = document.createElement("style");
+  style.textContent = css;
+  document.head.append(style);
+  const here = top.dataset.tab;
+  top.innerHTML =
+    `<div class="tb-bar"><a class="tb-brand" href="/"><img src="/static/icons/icon-192.png" alt=""><span>Spool<em>Switch</em></span></a>` +
+    `<div class="tb-meta"><span class="quota" id="topQuota" hidden></span><span id="topVer"></span></div></div>` +
+    `<nav>${TABS.map(([k, href, t]) => `<a href="${href}"${k === here ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
+
+  async function refresh() {
+    try {
+      const m = await (await fetch("/api/meta", { cache: "no-store" })).json();
+      document.getElementById("topVer").textContent = "v" + m.version;
+      const q = m.tdfp && m.tdfp.quota, el = document.getElementById("topQuota");
+      if (!m.tdfp.enabled || !q) { el.hidden = true; return; }
+      el.hidden = false;
+      // green; yellow from 200 left; red from 10% left
+      el.className = "quota " + (q.remaining <= q.limit * 0.1 ? "out" : q.remaining <= 200 ? "low" : "ok");
+      el.innerHTML = `3DFP API <b>${q.remaining}</b> / ${q.limit} left`;
+      el.title = q.reset_since ? "Reset on the 1st; no request made this month yet"
+        : `${q.used} used this month (resets on the 1st, 00:00 UTC). Last seen ${new Date(q.at * 1000).toLocaleString()}`;
+    } catch (e) { /* header extras are optional */ }
+  }
+  refresh();
+  setInterval(refresh, 60000);
+})();

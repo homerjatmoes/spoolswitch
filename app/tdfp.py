@@ -10,6 +10,7 @@ Docs: https://3dfilamentprofiles.com/docs/api
 from __future__ import annotations
 
 import asyncio
+import time
 import logging
 from typing import Any
 
@@ -31,11 +32,26 @@ class Tdfp:
     def __init__(self, http: httpx.AsyncClient, key: str, base: str = BASE) -> None:
         self.http, self.key, self.base = http, key, base.rstrip("/")
         self.requests = 0
-        self.rate_remaining: str | None = None
+        # Monthly quota as 3DFP reports it on every authenticated reply (X-RateLimit-Limit/-Remaining).
+        self.quota: dict | None = None          # {"limit", "remaining", "at"}
+        self.on_quota = None                    # called with self.quota when it changes
 
     @property
     def enabled(self) -> bool:
         return bool(self.key)
+
+    def _note_quota(self, r) -> None:
+        lim, rem = r.headers.get("X-RateLimit-Limit"), r.headers.get("X-RateLimit-Remaining")
+        if r.status_code == 429 or lim is None or rem is None:   # a per-minute 429 says nothing about the month
+            return
+        try:
+            q = {"limit": int(lim), "remaining": int(rem), "at": time.time()}
+        except ValueError:
+            return
+        changed = not self.quota or (self.quota["limit"], self.quota["remaining"]) != (q["limit"], q["remaining"])
+        self.quota = q
+        if changed and self.on_quota:
+            self.on_quota(q)
 
     async def _req(self, method: str, path: str, **kw) -> Any:
         if not self.key:
@@ -44,7 +60,7 @@ class Tdfp:
         for attempt in range(3):
             r = await self.http.request(method, self.base + path, headers=headers, timeout=30, **kw)
             self.requests += 1
-            self.rate_remaining = r.headers.get("X-RateLimit-Remaining", self.rate_remaining)
+            self._note_quota(r)
             if r.status_code == 429 and attempt < 2:
                 wait = min(float(r.headers.get("Retry-After", "5") or 5), 60)
                 log.warning("3DFP rate limited; waiting %ss", wait)

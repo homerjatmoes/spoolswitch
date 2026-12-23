@@ -126,7 +126,7 @@ def test_labels_and_pages(client):
     assert client.get("/labels/printer/sparkx den.pdf").status_code == 200   # full name works too
     assert client.get("/labels/printer/Nope.pdf").status_code == 404
     assert 'href="/labels/printer/Den.pdf"' in sheet and 'href="/labels.pdf"' in sheet
-    assert sheet.count('class="printer"') == 2 and "QIDI Q2" in sheet and "Spool<em>Switch</em>" in sheet
+    assert sheet.count('class="printer"') == 2 and "QIDI Q2" in sheet and 'data-tab="labels"' in sheet and "/static/nav.js" in sheet
     assert client.get("/").status_code == 200 and client.get("/s/Den-C").status_code == 200
     assert client.get("/static/jsQR.js").status_code == 200
     assert client.get("/health").json() == {"ok": True}

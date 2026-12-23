@@ -42,14 +42,14 @@ select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--li
 .log.warning,.log.error{color:var(--warn)}
 .bar{position:fixed;left:0;right:0;bottom:0;background:#1c2440f0;border-top:1px solid var(--line);padding:10px max(12px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;justify-content:center}
 details summary{cursor:pointer;color:var(--dim);font-size:14px;padding:4px 0}
+details summary.bad{color:#facc15;font-weight:600}
 @media (max-width:560px){.pair{grid-template-columns:auto minmax(0,1fr)}.pair .arrow{display:none}.pair>.sp:last-child,.pair>.row{grid-column:2}}
 </style>
 </head>
 <body>
-<h1><a class="brand" href="/"><img src="/static/icons/icon-192.png" alt=""><span>Spool<em>Switch</em></span></a>
-<a class="back" href="/">← switch spools</a></h1>
+<div id="top" data-tab="sync"></div><script src="/static/nav.js"></script>
 
-<h2>3DFP sync <small id="syncState"></small></h2>
+<h2>Status <small id="syncState"></small></h2>
 <div class="card" id="status">Loading…</div>
 
 <div id="mapWrap" style="display:none">
@@ -118,9 +118,22 @@ async function loadStatus() {
       <span>Linked: ${st.linked_at ? new Date(st.linked_at).toLocaleString() : '<b style="color:var(--warn)">not yet. Review the links below</b>'}</span>
       <span>· Last poll: ${ago(st.last_poll)}</span><span>· Weights pushed: ${ago(st.last_weight_push)} (${esc(st.weight_push)})</span>
       <span>· API calls since start: ${st.requests_since_start}</span></div>` +
-    (st.log.map(l => `<div class="log ${esc(l.level)}">${new Date(l.ts * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})} ${esc(l.msg)}</div>`).join('') || '<div class="hint">No activity yet.</div>');
+    activityLog(st.log);
   renderMapping(st);
   return st;
+}
+
+// The activity log, collapsed by default (kept open across refreshes once opened). Its label turns yellow
+// while warnings or errors from the last 24 hours are in it.
+function activityLog(lines) {
+  const wasOpen = !!document.querySelector('#logBox[open]');
+  const day = Date.now() / 1000 - 86400;
+  const bad = lines.filter(l => (l.level === 'warning' || l.level === 'error') && l.ts > day).length;
+  const when = ts => new Date(ts * 1000).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+  return `<details id="logBox"${wasOpen ? ' open' : ''}><summary class="${bad ? 'bad' : ''}">Activity log (${lines.length})` +
+    (bad ? ` · ${bad} warning${bad > 1 ? 's' : ''} in the last 24 h` : '') + '</summary>' +
+    (lines.map(l => `<div class="log ${esc(l.level)}">${when(l.ts)} ${esc(l.msg)}</div>`).join('') || '<div class="hint">No activity yet.</div>') +
+    '</details>';
 }
 
 function renderMapping(st) {

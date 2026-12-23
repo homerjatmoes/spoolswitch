@@ -766,6 +766,17 @@ class Sync:
                 self.note("error", f"sync loop error: {exc!r}")
             await asyncio.sleep(30)
 
+    def quota(self) -> dict | None:
+        """This month's 3DFP quota, from the last reply's headers (kept across restarts). It resets at 00:00 UTC on
+        the 1st, so a figure from an earlier month is shown as a full quota."""
+        q = self.tdfp.quota or self.db.get("quota")
+        if not q:
+            return None
+        then, now = time.gmtime(q["at"]), time.gmtime()
+        stale = (then.tm_year, then.tm_mon) != (now.tm_year, now.tm_mon)
+        return {"limit": q["limit"], "remaining": q["limit"] if stale else q["remaining"],
+                "used": 0 if stale else q["limit"] - q["remaining"], "at": q["at"], "reset_since": stale}
+
     def status(self) -> dict:
         return {
             "enabled": self.enabled,
@@ -773,7 +784,7 @@ class Sync:
             "last_poll": self.db.get("last_poll"),
             "last_weight_push": self.db.get("last_weight_push"),
             "requests_since_start": self.tdfp.requests,
-            "rate_remaining_this_minute": self.tdfp.rate_remaining,
+            "quota": self.quota(),
             "weight_push": self.settings.tdfp_weight_push,
             "log": self.log_lines[:60],
             "slot_mapping": self.locmap.status(),

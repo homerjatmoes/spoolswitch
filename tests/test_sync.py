@@ -511,3 +511,15 @@ def test_a_filament_fixed_by_hand_is_reused(client, world, tdfp):
     client.post("/api/sync/poll")
     glass = next(s for i, s in world.spools.items() if code_of(world, i) == "GLASS")
     assert glass["filament"]["color_hex"] == "FFFFFF40"
+
+
+def test_quota_headers_kept(client, world, tdfp):
+    inner = tdfp.handle
+    def with_quota(req):
+        r = inner(req)
+        r.headers["X-RateLimit-Limit"] = "1000"; r.headers["X-RateLimit-Remaining"] = "824"
+        return r
+    tdfp.handle = with_quota
+    client.post("/api/sync/poll")
+    q = client.get("/api/meta").json()["tdfp"]["quota"]
+    assert q["limit"] == 1000 and q["remaining"] == 824 and q["used"] == 176 and not q["reset_since"]

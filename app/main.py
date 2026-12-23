@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import labels
+from . import __version__, labels
 from .config import Settings, load_settings
 from .slots import SlotMap, build_assignments, parse_scan
 from .spoolman import Spoolman, extra_value, summarize
@@ -71,6 +71,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         sync = Sync(settings, sm, Tdfp(client, settings.tdfp_api_key), SyncDB(db_path),
                     LocationMap(settings.printers, slotmap, settings.location_format))
         watcher.on_print_end = sync.print_finished
+        sync.tdfp.on_quota = lambda q: sync.db.set("quota", q)
         switcher = Switcher(settings, slotmap, sm, watcher, History(db_path), on_moves=sync.push_moves)
         state.update(client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
         tasks = []
@@ -153,6 +154,11 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                 out.append(item)
         out.sort(key=lambda i: (i["in_slot"], i["label"].lower()))
         return out
+
+    @app.get("/api/meta")
+    async def api_meta():
+        sync = state["sync"]
+        return {"version": __version__, "tdfp": {"enabled": sync.enabled, "quota": sync.quota()}}
 
     @app.get("/api/export/spools")
     async def api_export_spools():

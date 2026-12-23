@@ -201,9 +201,7 @@ a{{color:var(--acc)}}
 .lab img{{display:block;width:100%;aspect-ratio:4/3;background:#fff;border-radius:4px;image-rendering:pixelated}}
 .lab small{{display:block;margin-top:6px;font-size:13px;color:var(--dim)}}
 </style></head><body>
-<h1><a class="brand" href="/"><img src="/static/icons/icon-192.png" alt=""><span>Spool<em>Switch</em></span></a>
-<a class="back" href="/">← switch spools</a></h1>
-<h2>Slot labels</h2>
+<div id="top" data-tab="labels"></div><script src="/static/nav.js"></script>
 <p class="hint">40 × 30 mm thermal labels at 203 dpi (Phomemo M200 and similar). Tap a label to download it as a PDF.
 PDFs have one 40 × 30 mm label per page: open them in Labelife to print one or many at once, at 100%.</p>
 {warn}<div class="row"><a class="pri" href="/labels.pdf" download="SpoolSwitch-slot-labels.pdf">All labels (PDF)</a>
