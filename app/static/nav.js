@@ -1,7 +1,7 @@
 // Shared header for every page: brand, version, this month's 3DFP requests left, and the page tabs.
 // A page puts <div id="top" data-tab="slots|sync|labels|spool-labels"></div> where the header goes and loads this file.
 (() => {
-  const TABS = [["slots", "/", "Slots"], ["sync", "/link", "3DFP sync"], ["labels", "/labels", "Slot labels"],
+  const TABS = [["slots", "/", "Slots"], ["sync", "/link", "3DFP"], ["labels", "/labels", "Slot labels"],
     ["spool-labels", "/labels/spools", "Spool labels"]];
   const css = `
 #top{margin:0 0 14px}
@@ -16,9 +16,11 @@
 #top .quota.out{border-color:var(--bad);color:var(--bad)}#top .quota.out b{color:var(--bad)}
 #top nav{display:flex;gap:4px;margin-top:12px;border-bottom:1px solid var(--line);overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
 #top nav::-webkit-scrollbar{display:none}
-#top nav a{padding:9px 14px;color:var(--dim);text-decoration:none;font-size:15px;font-weight:600;white-space:nowrap;
+#top nav a{padding:9px 11px;color:var(--dim);text-decoration:none;font-size:15px;font-weight:600;white-space:nowrap;
   border-bottom:3px solid transparent}
 #top nav a:hover{color:var(--fg)}
+@media (max-width:400px){#top .tb-brand{font-size:22px;gap:8px}#top .tb-brand img{width:30px;height:30px}
+  #top .tb-meta{font-size:11px}#top nav{gap:0;justify-content:space-between}#top nav a{padding:9px 6px;font-size:14px}}
 #top nav a[aria-current=page]{color:var(--acc);border-bottom-color:var(--acc)}`;
   const top = document.getElementById("top");
   if (!top) return;
