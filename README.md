@@ -50,7 +50,7 @@ No login: keep it LAN-only or behind your proxy's auth.
 
 <sub>Screenshots from the app running against its test data (`python -m tests.devserver`).</sub>
 
-- Every page has the same header: tabs for **Slots** (switching), **3DFP sync** and **Slot labels**, the app
+- Every page has the same header: tabs for **Slots** (switching), **3DFP sync**, **Slot labels** and **Spool labels**, the app
   version, and, with a 3DFP key set, this month's API requests left (see below).
 - On a phone, use "Add to Home Screen" to get the SpoolSwitch icon and a full-screen app.
 - Scan the slot label (or tap the slot), then scan the spool (Spoolman QR `web+spoolman:s-<id>`, or its 3DFP label) or pick it from the list. Order doesn't matter; it applies as soon as both are known and offers Undo.
@@ -58,6 +58,29 @@ No login: keep it LAN-only or behind your proxy's auth.
 - A 3DFP label the app hasn't seen asks you to pick the spool once; the code is stored in Spoolman extra field `tdfp_code` and later scans resolve by themselves. (Stage 2's link wizard uses the same field.)
 - A slot or spool label read by the **camera** asks "Use this slot" / "Use this spool" first (with the spool's color, weight and where it is now), since labels sit close together on a box or shelf and a neighbor's is easily read by mistake (middle and right pictures). A new 3DFP label asks too. After an answer, the same label is ignored for 8 s, and a frame with several labels in it is skipped. Tapping a slot, picking a spool from the list or typing a code doesn't ask.
 - Slot QR codes open `PUBLIC_URL/s/<printer>-<slot>`, so the phone's stock camera app also works: it opens the page with the slot preselected.
+
+## Spool labels
+
+The **Spool labels** tab makes a label for every active spool in Spoolman, in 40 x 30 or 50 x 30 mm: brand logo,
+material and type ("PLA+ High Speed"), the manufacturer's color name ("Gray Blue"), color code, temperatures, net weight
+and Spoolman's IDs. Each comes as **AML** (open it in the Labelife app on the phone), **PNG** or **PDF**. Tick several
+for one PDF with a label per page, or a ZIP of `.aml` files.
+
+- The QR code is Spoolman's own (`WEB+SPOOLMAN:S-<id>`): SpoolSwitch and Spoolman scan it, a phone's camera app doesn't
+  open a page from it. 3DFP labels already on spools keep working, so nothing has to be reprinted.
+- **Type and color:** Spoolman keeps both in one name. SpoolSwitch splits it with the color name of the linked 3DFP
+  spool, else by known type words. If one is wrong, add a text field with the key `label_type` to filaments in Spoolman
+  and type the first words of the name that are the type, e.g. `Twinkling` for "Twinkling Gold".
+- **Logos** are downloaded when first needed from 3DFP's public
+  [filament-profiles](https://github.com/MarksMakerSpace/filament-profiles) repo to `<data>/logos/`. To add or replace
+  one, put `brand-name.png` there (lowercase, hyphens; black on white, about 400 px wide). They are the brands'
+  trademarks, so none are in this repo.
+- **Missing temperatures:** looks up nozzle and bed temperatures on 3DFP by the filament's own 3DFP number (the
+  `spooldb_filament_id` field, or the linked spool), one API request per filament. It shows what it found and writes to
+  Spoolman's filament fields `nozzle_temp` and `bed_temp` only when you press the button. Existing temperatures are kept,
+  and the filaments are first saved to `<data>/backups/`.
+- **Missing costs:** gives every active spool without a price (its own or its filament's) the `DEFAULT_SPOOL_PRICE`,
+  20 unless set otherwise. New spools created from 3DFP get it too. Leave the setting empty to turn this off.
 
 ## 3DFP sync
 
@@ -104,6 +127,7 @@ green, yellow from 200 left, red from 10% left.
 | Weights (`TDFP_WEIGHT_PUSH`): `after_print` | 1 per print end that changed a weight, plus the daily check |
 | Each slot change (switch/undo) | 1 |
 | Scanning a 3DFP label SpoolSwitch hasn't seen | 1 |
+| Looking up missing temperatures (**Spool labels**, when you press it) | 1 per filament, once |
 
 Roughly 13 a day idle (about 400 a month), more with heavy printing and swapping. For the fewest requests, use
 `TDFP_POLL_MINUTES=1440` and `TDFP_WEIGHT_PUSH=daily` (about 3 a day plus one per slot change) and press

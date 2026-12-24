@@ -110,6 +110,22 @@ class Spoolman:
         return await self.patch(spool_id, {"extra": {key: json.dumps(value)}})
 
 
+    async def patch_filament(self, filament_id: int, body: dict[str, Any]) -> dict:
+        r = await self.http.patch(f"{self.api}/filament/{filament_id}", json=body)
+        r.raise_for_status()
+        return r.json()
+
+    async def ensure_range_field(self, key: str, name: str, unit: str, order: int) -> None:
+        """Register a filament extra field that holds a whole-number range. One that already exists is left alone."""
+        lst = await self.http.get(f"{self.api}/field/filament")
+        lst.raise_for_status()
+        if any(f.get("key") == key for f in lst.json()):
+            return
+        r = await self.http.post(f"{self.api}/field/filament/{key}",
+                                 json={"name": name, "field_type": "integer_range", "unit": unit, "order": order})
+        r.raise_for_status()
+
+
 # ---- creating spools (used by 3DFP sync) ---------------------------------------------
 DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PC": 1.20,
            "PA": 1.14, "NYLON": 1.14, "PVA": 1.23, "HIPS": 1.04, "PP": 0.90}
@@ -207,6 +223,11 @@ async def create_spool(sm: "Spoolman", filament_id: int, remaining: float | None
     r = await sm.http.post(f"{sm.api}/spool", json=body)
     r.raise_for_status()
     return r.json()
+
+
+def lacks_price(s: dict) -> bool:
+    """Neither the spool nor its filament has a price. 0 counts as one."""
+    return s.get("price") is None and (s.get("filament") or {}).get("price") is None
 
 
 async def archive_spool(sm: "Spoolman", spool_id: int) -> None:

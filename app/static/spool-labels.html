@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e2747">
+<title>SpoolSwitch · Spool labels</title>
+<link rel="icon" href="/static/icons/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<style>
+:root{--bg:#121829;--card:#1c2440;--line:#2d3961;--fg:#eef1f8;--dim:#93a0bf;--acc:#2dd4bf;--hot:#ff7f3f;--warn:#f5a524;--bad:#ff5d5d}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;max-width:980px;background:linear-gradient(160deg,#212d4f,#121829 340px) no-repeat,var(--bg);color:var(--fg);font:16px/1.35 system-ui,sans-serif;padding:12px max(12px,env(safe-area-inset-right)) 110px}
+a{color:var(--acc)}
+button,.btn{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer;text-decoration:none;display:inline-block}
+button.pri,.btn.pri{background:var(--acc);border-color:var(--acc);color:#0e1424;font-weight:600}
+button:disabled{opacity:.5}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px}
+.hint{color:var(--dim);font-size:14px;margin:0 0 10px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tools{margin-bottom:10px}
+input[type=search]{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;flex:1;min-width:200px}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:transparent}
+.seg button[aria-pressed=true]{background:var(--acc);color:#0e1424;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:10px}
+.sp{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.sp.on{border-color:var(--acc)}
+.sp .pic{background:#fff;border-radius:6px;overflow:hidden;aspect-ratio:var(--ar)}
+.sp .pic img{display:block;width:100%;height:100%}
+.sp label{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
+.sp label span{min-width:0}
+.sp b{display:block;font-weight:500}
+.sp small{color:var(--dim);font-size:13px}.sp .note{color:var(--warn);font-size:13px}
+.sp .row{margin-top:auto}.sp .btn{padding:8px 14px}
+input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc);flex:none;margin:1px 0 0}
+details summary{cursor:pointer;font-weight:600;padding:2px 0}
+details summary small{font-weight:400;color:var(--dim)}
+.list{max-height:260px;overflow:auto;margin:8px 0;font-size:14px}
+.list div{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line);padding:5px 0}
+.list span:last-child{color:var(--dim);text-align:right}
+.msg{font-size:14px;margin:8px 0}.msg.bad{color:var(--warn)}
+.bar{position:fixed;left:0;right:0;bottom:0;background:#1c2440f5;border-top:1px solid var(--line);padding:10px max(12px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<div id="top" data-tab="spool-labels"></div><script src="/static/nav.js?v=2"></script>
+<p class="hint">Labels for the spools in Spoolman, newest first. On the phone, tap <b>AML</b> and open the file in Labelife.
+The QR code is read by SpoolSwitch and by Spoolman. 3DFP labels already on spools keep working.</p>
+
+<details class="card" id="temps" hidden><summary>Missing temperatures <small id="tSum"></small></summary>
+  <p class="hint" style="margin-top:8px">Looks up each filament's nozzle and bed temperatures on 3DFP by its own 3DFP number. Nothing is written
+  to Spoolman until you press the button for it, and temperatures already there are kept.</p>
+  <div class="row"><button id="tLook"></button><button class="pri" id="tWrite"></button></div>
+  <div class="msg" id="tMsg" role="status"></div>
+  <div id="tFill"></div><div id="tLeft"></div>
+</details>
+
+<details class="card" id="prices" hidden><summary>Missing costs <small id="pSum"></small></summary>
+  <p class="hint" style="margin-top:8px">These spools have no price, and neither does their filament. Prices already there are kept.</p>
+  <div class="row"><button class="pri" id="pWrite"></button></div>
+  <div class="msg" id="pMsg" role="status"></div><div id="pList"></div>
+</details>
+
+<div class="row tools">
+  <input type="search" id="q" placeholder="Search brand, type, color, number" aria-label="Search spools">
+  <div class="seg" id="size" role="group" aria-label="Label size"></div>
+</div>
+<p class="hint" id="count">Loading…</p>
+<div class="grid" id="grid"></div>
+<div class="bar" id="bar" hidden><span id="picked"></span><button class="btn" data-get="pdf">PDF</button>
+  <button class="btn pri" data-get="aml">AML ZIP</button><button id="clear">Clear</button></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path, method) {
+  const r = await fetch(path, {method: method || 'GET'});
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j && (j.detail || j.error)) || r.statusText);
+  return j;
+}
+let spools = [], size = '40x30', stamp = Date.now(), bulkMax = 300;
+const picked = new Set();
+try { size = localStorage.getItem('labelSize') || size; } catch (e) {}
+
+function shown() {
+  const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
+  return spools.filter(s => words.every(w => s.find.includes(w)));
+}
+function render() {
+  const list = shown(), [w, h] = size.split('x');
+  $('#count').textContent = `${list.length} spool${list.length === 1 ? '' : 's'}`;
+  $('#grid').style.setProperty('--ar', `${w}/${h}`);
+  $('#grid').innerHTML = list.map(s => `<div class="sp${picked.has(s.id) ? ' on' : ''}" data-id="${s.id}">
+    <div class="pic"><img loading="lazy" src="/labels/spool/${s.id}.png?size=${size}&v=${stamp}" alt="Label of spool ${s.id}"></div>
+    <label><input type="checkbox"${picked.has(s.id) ? ' checked' : ''}><span><b>#${s.id} ${esc(s.brand)} ${esc(s.name)}</b>
+      <small>${esc(s.type)}${s.location ? ' · ' + esc(s.location) : ''}</small>${s.notes.length ? `<br><span class="note">${esc(s.notes.join(', '))}</span>` : ''}</span></label>
+    <div class="row"><a class="btn pri" href="/labels/spool/${s.id}.aml?size=${size}" download>AML</a>
+      <a class="btn" href="/labels/spool/${s.id}.png?size=${size}&download=1" download>PNG</a>
+      <a class="btn" href="/labels/spool/${s.id}.pdf?size=${size}&download=1" download>PDF</a></div></div>`).join('');
+}
+function bar() {
+  $('#bar').hidden = !picked.size;
+  $('#picked').textContent = `${picked.size} picked`;
+}
+function sizes(all) {
+  if (!all.includes(size)) size = all[0];
+  $('#size').innerHTML = all.map(s => `<button data-size="${s}" aria-pressed="${s === size}">${s.replace('x', ' × ')} mm</button>`).join('');
+}
+async function load() {
+  const r = await api('/api/labels/spools');
+  bulkMax = r.bulk_max; stamp = Date.now();
+  spools = r.spools.map(s => ({...s, find: `#${s.id} ${s.brand} ${s.type} ${s.name} ${s.location} ${s.notes.join(' ')}`.toLowerCase()}));
+  sizes(r.sizes); render();
+}
+$('#q').oninput = render;
+$('#size').onclick = e => { const b = e.target.closest('[data-size]'); if (!b) return;
+  size = b.dataset.size; try { localStorage.setItem('labelSize', size); } catch (e) {}
+  sizes([...document.querySelectorAll('[data-size]')].map(x => x.dataset.size)); render(); };
+$('#grid').onchange = e => { const c = e.target.closest('.sp'), id = +c.dataset.id;
+  e.target.checked ? picked.add(id) : picked.delete(id); c.classList.toggle('on', e.target.checked); bar(); };
+$('#clear').onclick = () => { picked.clear(); render(); bar(); };
+$('#bar').addEventListener('click', e => { const kind = e.target.dataset.get; if (!kind) return;
+  if (picked.size > bulkMax) return alert(`Pick up to ${bulkMax} spools at a time.`);
+  location.href = `/labels/spools.${kind === 'pdf' ? 'pdf' : 'zip'}?ids=${[...picked].join(',')}&size=${size}`; });
+
+// ---- missing temperatures
+let timer = 0;
+const rows = (title, list, right) => list.length ? `<b>${title}</b><div class="list">${list.map(i =>
+  `<div><span>${esc(i.label)}</span><span>${esc(right(i))}</span></div>`).join('')}</div>` : '';
+const deg = r => r[0] === r[1] ? `${r[0]}°C` : `${r[0]}-${r[1]}°C`;
+function showTemps(t) {
+  clearTimeout(timer);
+  $('#temps').hidden = !(t.to_look_up || t.fill.length || t.left.length || t.running);
+  $('#tSum').textContent = t.running ? `looking up ${t.done} of ${t.total}` :
+    ((n) => `${n} filament${n === 1 ? '' : 's'}`)(t.to_look_up + t.fill.length + t.left.length);
+  $('#tLook').hidden = !t.enabled || (!t.to_look_up && !t.running);
+  $('#tLook').disabled = t.running;
+  $('#tLook').textContent = t.running ? `Looking up ${t.done} of ${t.total}…` : `Look up ${t.to_look_up} on 3DFP`;
+  $('#tWrite').hidden = !t.fill.length || t.running;
+  $('#tWrite').textContent = `Write ${t.fill.length} to Spoolman`;
+  if (t.error) say(`The lookup ${t.error}`, true);
+  else if (!t.enabled && (t.to_look_up || t.left.length)) say('Needs TDFP_API_KEY in the .env file.', true);
+  $('#tFill').innerHTML = rows('Ready to write', t.fill, i => [i.new.nozzle_temp && 'nozzle ' + deg(i.new.nozzle_temp),
+    i.new.bed_temp && 'bed ' + deg(i.new.bed_temp)].filter(Boolean).join(', '));
+  $('#tLeft').innerHTML = rows('To enter by hand in Spoolman', t.left, i => i.why);
+  if (t.running) timer = setTimeout(temps, 2000);
+}
+function say(text, bad) { $('#tMsg').textContent = text; $('#tMsg').className = 'msg' + (bad ? ' bad' : ''); }
+async function temps() { try { showTemps(await api('/api/temps')); } catch (e) { say(e.message, true); } }
+$('#tLook').onclick = async () => {
+  const n = +$('#tLook').textContent.match(/\d+/)[0];
+  if (!confirm(`This uses ${n} of this month's 3DFP requests and takes about ${Math.max(1, Math.round(n * 1.2 / 60))} min. Look them up?`)) return;
+  say('');
+  try { showTemps(await api('/api/temps/look-up', 'POST')); } catch (e) { say(e.message, true); }
+};
+$('#tWrite').onclick = async () => {
+  $('#tWrite').disabled = true;
+  try {
+    const r = await api('/api/temps/write', 'POST');
+    say(`Wrote temperatures for ${r.written} filament${r.written === 1 ? '' : 's'}.` + (r.errors.length ? ' Not written: ' + r.errors.join('; ') : ''), r.errors.length > 0);
+    await load(); await temps();
+  } catch (e) { say(e.message, true); } finally { $('#tWrite').disabled = false; }
+};
+// ---- missing prices
+async function prices() {
+  const p = await api('/api/prices'), n = p.missing.length, one = n === 1 ? '' : 's';
+  if (n) $('#prices').hidden = false;
+  $('#pSum').textContent = `${n} spool${one}`;
+  $('#pWrite').hidden = !n || p.default === null;
+  $('#pWrite').textContent = `Set $${p.default} on ${n} spool${one}`;
+  $('#pList').innerHTML = rows('Without a cost', p.missing, () => '');
+}
+$('#pWrite').onclick = async () => {
+  $('#pWrite').disabled = true;
+  try {
+    const r = await api('/api/prices/fill', 'POST');
+    await prices();
+    $('#pMsg').textContent = `Cost set on ${r.written} spool${r.written === 1 ? '' : 's'}.` + (r.errors.length ? ' Not set: ' + r.errors.join('; ') : '');
+  } catch (e) { $('#pMsg').textContent = e.message; } finally { $('#pWrite').disabled = false; }
+};
+prices().catch(() => {});
+load().catch(e => { $('#count').textContent = e.message; });
+temps();
+</script>
+</body>
+</html>

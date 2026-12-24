@@ -4,6 +4,7 @@ Docs: https://3dfilamentprofiles.com/docs/api
 - Auth: Authorization: Bearer 3dfp_...
 - GET /my/spools[?updated_since=ISO]  -> {data: [...], deleted: [...], as_of}
 - GET /my/spools/{short_code}
+- GET /filaments/{id}  -> temperatures and other details of one filament
 - PATCH /my/spools  (array of <=50 updates, applied in order; per-item errors; counts as one request)
 - 60 req/min per key, monthly quota; 400/404/422 count, 401/402 don't.
 """
@@ -103,6 +104,16 @@ class Tdfp:
     async def spool(self, code: str) -> dict | None:
         try:
             body = await self._req("GET", f"/my/spools/{code}")
+        except TdfpError as exc:
+            if exc.status == 404:
+                return None
+            raise
+        return body.get("data", body) if isinstance(body, dict) else None
+
+    async def filament(self, number: str | int) -> dict | None:
+        """One filament of 3DFP's database, with its temperatures. None if it isn't there."""
+        try:
+            body = await self._req("GET", f"/filaments/{number}")
         except TdfpError as exc:
             if exc.status == 404:
                 return None

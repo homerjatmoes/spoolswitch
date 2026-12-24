@@ -12,14 +12,15 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, labels
+from . import __version__, labels, spool_labels
 from .config import Settings, load_settings
 from .slots import SlotMap, build_assignments, parse_scan
 from .spoolman import Spoolman, extra_value, summarize
-from .spoolman import color_direction, spool_colors
+from .spoolman import color_direction, error_text, lacks_price, spool_colors, spool_label
 from .switch import History, SwitchError, Switcher
 from .sync import Sync, SyncDB
 from .tdfp import Tdfp, TdfpError
+from .temps import Temps
 from .watcher import Watcher
 
 STATIC = Path(__file__).parent / "static"
@@ -73,14 +74,16 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         watcher.on_print_end = sync.print_finished
         sync.tdfp.on_quota = lambda q: sync.db.set("quota", q)
         switcher = Switcher(settings, slotmap, sm, watcher, History(db_path), on_moves=sync.push_moves)
-        state.update(client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
+        temps = Temps(sm, sync, settings.data_dir)
+        logos = spool_labels.Logos(client, settings.data_dir / "logos")
+        state.update(temps=temps, logos=logos, client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
         tasks = []
         if settings.watcher_enabled:
             tasks += [asyncio.create_task(watcher.run()), asyncio.create_task(sync.run())]
         try:
             yield
         finally:
-            for t in tasks:
+            for t in tasks + ([temps.task] if temps.running else []):
                 t.cancel()
             if http is None:
                 await client.aclose()
@@ -331,6 +334,135 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                 z.writestr(f"SpoolSwitch-{p.slot_key(i)}.png", labels.label_thermal(url, p.label, p.labels()[i]))
         return Response(buf.getvalue(), media_type="application/zip",
                         headers={"Content-Disposition": 'attachment; filename="SpoolSwitch-slot-labels.zip"'})
+
+    # ---- Spool labels -------------------------------------------------------------
+    LABEL_TYPES = {"png": "image/png", "aml": "application/aml", "pdf": "application/pdf"}
+    BULK_MAX = 300
+
+    def _spool_label(s: dict, links: dict[int, str]) -> dict:
+        """What goes on the label. For a spool linked to 3DFP, 3DFP says where the type ends and the color begins."""
+        t = state["sync"].db.cache_get(links[s["id"]]) if s["id"] in links else None
+        return spool_labels.from_spool(s, (t or {}).get("color") or "")
+
+    def _link_codes(spools: list[dict]) -> dict[int, str]:
+        return {s["id"]: code for code, s in state["sync"].links(spools).items()}
+
+    async def _labels_for(ids: list[int], size: str) -> list[tuple[str, object]]:
+        """(file name, picture) per spool, in the order asked for."""
+        if size not in spool_labels.SIZES:
+            raise HTTPException(400, "size is " + " or ".join(spool_labels.SIZES))
+        spools = await _spools()
+        by_id, links, out = {s["id"]: s for s in spools}, _link_codes(spools), []
+        for i in ids:
+            if i not in by_id:
+                raise HTTPException(404, f"spool {i} not found (archived?)")
+            label = _spool_label(by_id[i], links)
+            logo = await state["logos"].get(label["brand"])
+            img = await asyncio.to_thread(spool_labels.render, label, size, logo)
+            out.append((spool_labels.file_name(i, label, size), img))
+        return out
+
+    def _label_bytes(img, name: str, size: str, ext: str) -> bytes:
+        w, h = spool_labels.SIZES[size]
+        if ext == "pdf":
+            return labels.labels_pdf([img.convert("1")], w, h)
+        png = spool_labels.png_bytes(img)
+        return png if ext == "png" else spool_labels.aml_bytes(png, name, w, h)
+
+    @app.get("/labels/spools")
+    async def spool_labels_page():
+        return FileResponse(STATIC / "spool-labels.html")
+
+    @app.get("/api/labels/spools")
+    async def api_spool_labels():
+        """Active spools, newest first, with what their label says and what it lacks."""
+        spools = await _spools()
+        links = _link_codes(spools)
+        rows = [(s, _spool_label(s, links)) for s in spools]
+        brands = sorted({lb["brand"] for _, lb in rows})
+        logos = dict(zip(brands, await asyncio.gather(*(state["logos"].get(b) for b in brands))))
+        rows.sort(key=lambda r: -r[0]["id"])
+        return {"sizes": list(spool_labels.SIZES), "bulk_max": BULK_MAX, "spools": [
+            {**summarize(s), "brand": lb["brand"], "type": lb["material"], "name": lb["name"],
+             "notes": spool_labels.notes(lb, logos[lb["brand"]] is not None)} for s, lb in rows]}
+
+    @app.get("/labels/spool/{spool_id}.{ext}")
+    async def spool_label_one(spool_id: int, ext: str, size: str = "40x30", download: bool = False):
+        if ext not in LABEL_TYPES:
+            raise HTTPException(404, "png, aml or pdf")
+        [(name, img)] = await _labels_for([spool_id], size)
+        data = await asyncio.to_thread(_label_bytes, img, name, size, ext)
+        disp = "attachment" if download or ext == "aml" else "inline"
+        return Response(data, media_type=LABEL_TYPES[ext],
+                        headers={"Content-Disposition": f'{disp}; filename="{name}.{ext}"', "Cache-Control": "no-store"})
+
+    @app.get("/labels/spools.{ext}")
+    async def spool_labels_bulk(ext: str, ids: str, size: str = "40x30", format: str = "aml"):
+        """Several labels: spools.pdf (one label per page) or spools.zip (one .aml or .png per label)."""
+        try:
+            wanted = list(dict.fromkeys(int(i) for i in ids.split(",") if i.strip()))
+        except ValueError:
+            raise HTTPException(400, "ids are spool numbers, separated by commas")
+        if ext not in ("pdf", "zip") or format not in ("aml", "png"):
+            raise HTTPException(404, "spools.pdf, or spools.zip with format aml or png")
+        if not 0 < len(wanted) <= BULK_MAX:
+            raise HTTPException(400, f"pick 1 to {BULK_MAX} spools")
+        found = await _labels_for(wanted, size)
+
+        def build() -> bytes:
+            if ext == "pdf":
+                return labels.labels_pdf([img.convert("1") for _, img in found], *spool_labels.SIZES[size])
+            import io, zipfile
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                for name, img in found:
+                    z.writestr(f"{name}.{format}", _label_bytes(img, name, size, format))
+            return buf.getvalue()
+        return Response(await asyncio.to_thread(build), media_type=f"application/{ext}", headers={
+            "Content-Disposition": f'attachment; filename="SpoolSwitch-spool-labels-{size}.{ext}"'})
+
+    # ---- Filament temperatures (from 3DFP) ------------------------------------------
+    @app.get("/api/temps")
+    async def api_temps():
+        try:
+            return await state["temps"].status()
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman unreachable: {exc}")
+
+    @app.post("/api/temps/look-up")
+    async def api_temps_look_up():
+        _need_sync()
+        await state["temps"].look_up()
+        return await api_temps()
+
+    @app.post("/api/temps/write")
+    async def api_temps_write():
+        try:
+            return await state["temps"].write()
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman: {error_text(exc)}")
+
+    # ---- Spools without a price -----------------------------------------------------
+    @app.get("/api/prices")
+    async def api_prices():
+        return {"default": settings.default_spool_price,
+                "missing": [{"id": s["id"], "label": f"#{s['id']} {spool_label(s)}"} for s in await _spools() if lacks_price(s)]}
+
+    @app.post("/api/prices/fill")
+    async def api_prices_fill():
+        """Give every active spool without a price the default one. Prices already there are left alone."""
+        if settings.default_spool_price is None:
+            raise HTTPException(400, "DEFAULT_SPOOL_PRICE is not set")
+        written, errors = 0, []
+        for s in await _spools():
+            if lacks_price(s):
+                try:
+                    await state["sm"].patch(s["id"], {"price": settings.default_spool_price})
+                    written += 1
+                except httpx.HTTPError as exc:
+                    errors.append(f"#{s['id']}: {error_text(exc)}")
+        log.info("price %s set on %d spools", settings.default_spool_price, written)
+        return {"written": written, "errors": errors}
 
     @app.get("/labels/{key}.{ext}")
     async def label_one(request: Request, key: str, ext: str, download: bool = False):

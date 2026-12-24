@@ -1,7 +1,8 @@
 // Shared header for every page: brand, version, this month's 3DFP requests left, and the page tabs.
-// A page puts <div id="top" data-tab="slots|sync|labels"></div> where the header goes and loads this file.
+// A page puts <div id="top" data-tab="slots|sync|labels|spool-labels"></div> where the header goes and loads this file.
 (() => {
-  const TABS = [["slots", "/", "Slots"], ["sync", "/link", "3DFP sync"], ["labels", "/labels", "Slot labels"]];
+  const TABS = [["slots", "/", "Slots"], ["sync", "/link", "3DFP sync"], ["labels", "/labels", "Slot labels"],
+    ["spool-labels", "/labels/spools", "Spool labels"]];
   const css = `
 #top{margin:0 0 14px}
 #top .tb-bar{display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -29,6 +30,9 @@
     `<div class="tb-bar"><a class="tb-brand" href="/"><img src="/static/icons/icon-192.png" alt=""><span>Spool<em>Switch</em></span></a>` +
     `<div class="tb-meta"><span class="quota" id="topQuota" hidden></span><span id="topVer"></span></div></div>` +
     `<nav>${TABS.map(([k, href, t]) => `<a href="${href}"${k === here ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
+
+  const nav = top.querySelector("nav"), cur = nav.querySelector("[aria-current]");
+  if (cur) nav.scrollLeft = cur.offsetLeft + cur.offsetWidth - nav.offsetLeft - nav.clientWidth;   // on a phone, bring the tab into view
 
   async function refresh() {
     try {

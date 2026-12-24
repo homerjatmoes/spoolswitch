@@ -33,6 +33,9 @@ class World:
         }
         self.spools[6]["archived"] = True
         self.fields = {}
+        self.filament_fields = {}
+        self.logos = {}          # brand slug -> PNG bytes
+        self.logo_asks = []
         self.vendors = {1: {"id": 1, "name": "Polymaker"}, 2: {"id": 2, "name": "eSun"}}
         self.filaments = {}
         self.tdfp = Fake3DFP()
@@ -95,6 +98,21 @@ class World:
                     else:
                         s[k] = v
                 return httpx.Response(200, json=s)
+            m = re.fullmatch(r"/api/v1/filament/(\d+)", path)
+            if m and req.method == "PATCH":
+                hits = [s["filament"] for s in self.spools.values() if s["filament"].get("id") == int(m.group(1))]
+                for f in hits:           # Spoolman merges extra fields by key, and refuses ones it doesn't know
+                    extra = json.loads(req.content)["extra"]
+                    if set(extra) - set(self.filament_fields):
+                        return httpx.Response(400, json={"message": "Unknown extra field"})
+                    f["extra"] = {**(f.get("extra") or {}), **extra}
+                return httpx.Response(200, json=hits[0]) if hits else httpx.Response(404)
+            if path == "/api/v1/field/filament":
+                return httpx.Response(200, json=[{"key": k, **v} for k, v in self.filament_fields.items()])
+            m = re.fullmatch(r"/api/v1/field/filament/(\w+)", path)
+            if m and req.method == "POST":
+                self.filament_fields[m.group(1)] = json.loads(req.content)
+                return httpx.Response(200, json=[])
             m = re.fullmatch(r"/api/v1/field/spool/(\w+)", path)
             if m and req.method == "POST":
                 if m.group(1) in self.fields:
@@ -104,6 +122,10 @@ class World:
             return httpx.Response(404)
         if u.host == "3dfilamentprofiles.com":
             return self.tdfp.handle(req)
+        if u.host == "raw.githubusercontent.com":
+            slug = path.split("/")[-1].removesuffix(".png")
+            self.logo_asks.append(slug)
+            return httpx.Response(200, content=self.logos[slug]) if slug in self.logos else httpx.Response(404)
         mr = self.mr.get(u.host)
         if not mr:
             raise httpx.ConnectError("no route")
@@ -137,6 +159,8 @@ class Fake3DFP:
                               {f"sparkx i7 -den cfs lite slot {n}" for n in range(1, 5)}
         self.locations = self.slot_locations | {"drawer 2"}
         self.calls = []
+        self.filaments = {}      # number -> details
+        self.used_up = False
 
     def now(self):
         self.clock += 1
@@ -170,6 +194,11 @@ class Fake3DFP:
         if path.startswith("/my/spools/") and req.method == "GET":
             s = self.spools.get(path.split("/")[-1])   # codes are case-sensitive
             return httpx.Response(200, json={"data": s}) if s else httpx.Response(404, json={"error": {"code": "not_found"}})
+        if path.startswith("/filaments/"):
+            if self.used_up:
+                return httpx.Response(429, headers={"Retry-After": "0"}, json={"error": {"code": "rate_limited"}})
+            f = self.filaments.get(path.split("/")[-1])
+            return httpx.Response(200, json={"data": f}) if f else httpx.Response(404, json={"error": {"code": "not_found"}})
         if path == "/my/spools" and req.method == "PATCH":
             body = json.loads(req.content)
             body = body if isinstance(body, list) else [body]

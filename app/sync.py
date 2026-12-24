@@ -28,7 +28,7 @@ from .config import Printer, Settings, norm
 from .slots import SlotMap
 from .spoolman import color_direction, error_text, parse_colors, spool_colors
 from .spoolman import (Spoolman, archive_spool, create_spool, extra_value, find_or_create_filament,
-                       find_or_create_vendor, spool_label)
+                       find_or_create_vendor, lacks_price, spool_label)
 from .tdfp import conflict_occupant, Tdfp, TdfpError, error_text
 
 log = logging.getLogger("spoolswitch.sync")
@@ -675,6 +675,8 @@ class Sync:
             s = await create_spool(self.spoolman, fil, t.get("remaining_grams"),
                                    location or self.locmap.from_tdfp(t.get("location")),
                                    {self.settings.link_field: t["short_code"]})
+            if lacks_price(s) and self.settings.default_spool_price is not None:     # the filament may have one
+                s = await self.spoolman.patch(s["id"], {"price": self.settings.default_spool_price})
         except httpx.HTTPError as exc:
             self.note("warning", f"creating {t['short_code']} in Spoolman failed: {error_text(exc)}")
             return None

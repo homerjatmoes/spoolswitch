@@ -76,6 +76,7 @@ class Settings:
     tdfp_weight_push: str = "after_print"   # after_print | daily | off
     tdfp_create_in_spoolman: bool = True
     color_tolerance: float = 8.0
+    default_spool_price: float | None = 20.0   # for spools without a price; None = leave them
     log_level: str = "info"
     printers: list[Printer] = field(default_factory=list)
 
@@ -84,6 +85,11 @@ def _bool(v: str | None, default: bool) -> bool:
     if v is None or v == "":
         return default
     return v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _price(v: str) -> float | None:
+    v = v.strip().lstrip("$")
+    return float(v) if v else None
 
 
 EXAMPLE = Path(__file__).parent / "config.yaml.example"
@@ -137,6 +143,7 @@ def load_settings(env: Mapping[str, str] | None = None, load_config: bool = True
         log_level=e.get("LOG_LEVEL", "info").lower(),
         tdfp_api_key=e.get("TDFP_API_KEY", "").strip(),
         tdfp_poll_minutes=int(e.get("TDFP_POLL_MINUTES", "120") or 120),
+        default_spool_price=_price(e.get("DEFAULT_SPOOL_PRICE", "20")),
         tdfp_weight_push=(e.get("TDFP_WEIGHT_PUSH", "after_print") or "after_print").strip().lower(),
         tdfp_create_in_spoolman=_bool(e.get("TDFP_CREATE_IN_SPOOLMAN"), True),
         color_tolerance=float(e.get("COLOR_MATCH_TOLERANCE", "8") or 8),
