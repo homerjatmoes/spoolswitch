@@ -30,7 +30,7 @@ and Creality (SPARKX i7 with CFS Lite) are built in.
    reverse proxy runs on the Unraid host's own IP, turn on Settings > Docker > "Host access to custom networks",
    or the container and the host can't reach each other.
 6. Stop the old `spoolman-watcher` container (this app replaces it; running both just double-posts), then start the stack with a rebuild (`docker compose up -d --build`).
-7. Open **Slot labels** (`PUBLIC_URL/labels`) and print the slot labels (40 x 30 mm, 203 dpi, for Phomemo/Labelife). Downloads: each label as PDF or PNG, one PDF per printer, or one PDF of all labels. PDFs have one exactly-40 x 30 mm label per page, so Labelife can print them in bulk at 100%. Stick one by each slot.
+7. Open **Slot labels** (`PUBLIC_URL/labels`) and print the slot labels (40 x 30 mm, 203 dpi, for Phomemo/Labelife). Downloads: each label as AML (a Labelife label file), PDF or PNG; per printer as one PDF or an AML ZIP; or all labels as one PDF, an AML ZIP or a PNG ZIP. PDFs have one exactly-40 x 30 mm label per page, so Labelife can print them in bulk at 100%. Stick one by each slot.
 
    ![The slot labels page: one group per printer, each label downloadable as PDF or PNG](docs/labels-page.png)
 8. To update after a push to GitHub: rebuild the stack (`docker compose build --no-cache && docker compose up -d`).

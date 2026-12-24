@@ -157,13 +157,16 @@ def sheet_html(groups: list[tuple[str, str, list[tuple[str, str]]]], warn_url: b
             f'<div class="lab"><a href="/labels/{escape(k)}.pdf?download=1" download="SpoolSwitch-{escape(k)}.pdf" '
             f'title="Download {escape(c)} as PDF"><img src="/labels/{escape(k)}.png" alt="{escape(c)}"></a>'
             f'<small>{escape(c)}</small><span class="dl">'
+            f'<a href="/labels/{escape(k)}.aml" download="SpoolSwitch-{escape(k)}.aml">AML</a>'
             f'<a href="/labels/{escape(k)}.pdf?download=1" download="SpoolSwitch-{escape(k)}.pdf">PDF</a>'
             f'<a href="/labels/{escape(k)}.png?download=1" download="SpoolSwitch-{escape(k)}.png">PNG</a></span></div>'
             for k, c in items)
         sections.append(
-            f'<section class="printer"><header><span class="n">{escape(name)}</span>'
+            f'<section class="printer"><header><span class="n">{escape(name)}</span><span class="secs">'
+            f'<a class="sec" href="/labels/printer/{escape(pkey)}.aml.zip" download="SpoolSwitch-{escape(pkey)}-labels-aml.zip">'
+            f'AML ZIP</a>'
             f'<a class="sec" href="/labels/printer/{escape(pkey)}.pdf" download="SpoolSwitch-{escape(pkey)}-labels.pdf">'
-            f'PDF · {len(items)} labels</a></header><div class="grid">{cells}</div></section>')
+            f'PDF · {len(items)} labels</a></span></header><div class="grid">{cells}</div></section>')
     warn = ('<div class="warn">PUBLIC_URL is not set, so these QR codes point at the address '
             'you opened this page from. Set PUBLIC_URL to your HTTPS address before printing.</div>'
             if warn_url else "")
@@ -192,7 +195,7 @@ a{{color:var(--acc)}}
 .printer{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px}}
 .printer header{{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:600;margin-bottom:8px}}
 .sec{{font-weight:500;font-size:13px;text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:6px 10px;white-space:nowrap}}
-.sec:hover{{border-color:var(--acc)}}
+.sec:hover{{border-color:var(--acc)}}.secs{{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}}
 .row{{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}}
 .alt{{display:inline-block;background:var(--card);border:1px solid var(--line);color:var(--fg);padding:10px 14px;border-radius:10px;text-decoration:none}}
 .dl{{display:flex;justify-content:center;gap:12px;margin-top:4px;font-size:13px}}.dl a{{text-decoration:none}}
@@ -203,9 +206,11 @@ a{{color:var(--acc)}}
 .lab small{{display:block;margin-top:6px;font-size:13px;color:var(--dim)}}
 </style></head><body>
 <div id="top" data-tab="labels"></div><script src="/static/nav.js?v={__version__}"></script>
-<p class="hint">40 × 30 mm thermal labels at 203 dpi (Phomemo M200 and similar). Tap a label to download it as a PDF.
-PDFs have one 40 × 30 mm label per page: open them in Labelife to print one or many at once, at 100%.</p>
+<p class="hint">40 × 30 mm thermal labels at 203 dpi (Phomemo M200 and similar). Tap a label to download it as a PDF,
+or use <b>AML</b> to open it in Labelife as a label file. PDFs have one 40 × 30 mm label per page: open them in Labelife
+to print one or many at once, at 100%.</p>
 {warn}<div class="row"><a class="pri" href="/labels.pdf" download="SpoolSwitch-slot-labels.pdf">All labels (PDF)</a>
+<a class="alt" href="/labels.aml.zip" download="SpoolSwitch-slot-labels-aml.zip">All labels (AML ZIP)</a>
 <a class="alt" href="/labels.zip" download="SpoolSwitch-slot-labels.zip">All labels (PNG ZIP)</a></div>
 {"".join(sections)}
 </body></html>"""

@@ -323,24 +323,49 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         imgs = [_img(request, p, i) for p in settings.printers for i in range(p.slots)]
         return _pdf(labels.labels_pdf(imgs), "SpoolSwitch-slot-labels.pdf")
 
-    @app.get("/labels/printer/{pkey}.pdf")
-    async def labels_pdf_printer(request: Request, pkey: str):
+    def _printer(pkey: str):
         from .config import norm
         p = next((x for x in settings.printers if norm(pkey) in {norm(n) for n in x.names()}), None)
         if not p:
             raise HTTPException(404, "unknown printer")
+        return p
+
+    @app.get("/labels/printer/{pkey}.pdf")
+    async def labels_pdf_printer(request: Request, pkey: str):
+        p = _printer(pkey)
         imgs = [_img(request, p, i) for i in range(p.slots)]
         return _pdf(labels.labels_pdf(imgs), f"SpoolSwitch-{_pkey(p)}-labels.pdf")
 
-    @app.get("/labels.zip")
-    async def labels_zip(request: Request):
+    def _slot_aml(request: Request, p, i) -> bytes:
+        """A slot label as a Labelife .aml: the same 40 x 30 mm thermal image, in one page."""
+        url = f"{_base(request)}/s/{p.slot_key(i)}"
+        return spool_labels.aml_bytes(labels.label_thermal(url, p.label, p.labels()[i]),
+                                      f"SpoolSwitch {p.slot_key(i)}", 40, 30)
+
+    def _zip(files: list[tuple[str, bytes]], filename: str) -> Response:
         import io, zipfile
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for p, i, url, _ in _items(request):
-                z.writestr(f"SpoolSwitch-{p.slot_key(i)}.png", labels.label_thermal(url, p.label, p.labels()[i]))
+            for name, data in files:
+                z.writestr(name, data)
         return Response(buf.getvalue(), media_type="application/zip",
-                        headers={"Content-Disposition": 'attachment; filename="SpoolSwitch-slot-labels.zip"'})
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+    @app.get("/labels/printer/{pkey}.aml.zip")
+    async def labels_aml_printer(request: Request, pkey: str):
+        p = _printer(pkey)
+        return _zip([(f"SpoolSwitch-{p.slot_key(i)}.aml", _slot_aml(request, p, i)) for i in range(p.slots)],
+                    f"SpoolSwitch-{_pkey(p)}-labels-aml.zip")
+
+    @app.get("/labels.aml.zip")
+    async def labels_aml_all(request: Request):
+        return _zip([(f"SpoolSwitch-{p.slot_key(i)}.aml", _slot_aml(request, p, i))
+                     for p in settings.printers for i in range(p.slots)], "SpoolSwitch-slot-labels-aml.zip")
+
+    @app.get("/labels.zip")
+    async def labels_zip(request: Request):
+        return _zip([(f"SpoolSwitch-{p.slot_key(i)}.png", labels.label_thermal(url, p.label, p.labels()[i]))
+                     for p, i, url, _ in _items(request)], "SpoolSwitch-slot-labels.zip")
 
     # ---- Spool labels -------------------------------------------------------------
     LABEL_TYPES = {"png": "image/png", "aml": "application/aml", "pdf": "application/pdf"}
@@ -513,13 +538,16 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     @app.get("/labels/{key}.{ext}")
     async def label_one(request: Request, key: str, ext: str, download: bool = False):
         slot = state["slotmap"].resolve(key)
-        if not slot or ext not in ("svg", "png", "pdf"):
+        if not slot or ext not in ("svg", "png", "pdf", "aml"):
             raise HTTPException(404, "unknown slot or format")
         p = state["slotmap"].printer(slot[0])
         url = f"{_base(request)}/s/{p.slot_key(slot[1])}"
         title = p.location(slot[1], settings.location_format)
         if ext == "svg":
             return Response(labels.label_svg(url, title, "SpoolSwitch"), media_type="image/svg+xml")
+        if ext == "aml":
+            return Response(_slot_aml(request, p, slot[1]), media_type="application/aml",
+                            headers={"Content-Disposition": f'attachment; filename="SpoolSwitch-{p.slot_key(slot[1])}.aml"'})
         if ext == "pdf":
             return _pdf(labels.labels_pdf([_img(request, p, slot[1])]), f"SpoolSwitch-{p.slot_key(slot[1])}.pdf", download)
         headers = {"Content-Disposition": f'attachment; filename="SpoolSwitch-{p.slot_key(slot[1])}.png"'} if download else {}

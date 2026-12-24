@@ -115,7 +115,7 @@ def test_labels_and_pages(client):
     assert len(z.namelist()) == 8 and "SpoolSwitch-Den-C.png" in z.namelist()
     assert client.get("/labels/Zed-1.png").status_code == 404
     sheet = client.get("/labels").text
-    assert sheet.count('download="SpoolSwitch-') == 8 * 3 + 2 + 2 and "PUBLIC_URL is not set" not in sheet
+    assert sheet.count('download="SpoolSwitch-') == 8 * 4 + 2 * 2 + 3 and "PUBLIC_URL is not set" not in sheet
     one = client.get("/labels/Den-C.pdf?download=1")
     assert one.content[:5] == b"%PDF-" and 'filename="SpoolSwitch-Den-C.pdf"' in one.headers["content-disposition"]
     assert _pages(one.content) == 1 and _mediabox(one.content) == (40.0, 30.0)
@@ -125,6 +125,17 @@ def test_labels_and_pages(client):
     assert _pages(den.content) == 4 and "SpoolSwitch-Den-labels.pdf" in den.headers["content-disposition"]
     assert client.get("/labels/printer/sparkx den.pdf").status_code == 200   # full name works too
     assert client.get("/labels/printer/Nope.pdf").status_code == 404
+    import xml.etree.ElementTree as ET
+    aml = client.get("/labels/Den-C.aml")
+    assert aml.status_code == 200 and 'filename="SpoolSwitch-Den-C.aml"' in aml.headers["content-disposition"]
+    root = ET.fromstring(aml.content)
+    assert root.findtext("labelWidth") == "40.000" and root.findtext("labelHeight") == "30.000"
+    assert root.find(".//Image/content").text   # the label image is inside
+    dz = zipfile.ZipFile(io.BytesIO(client.get("/labels/printer/Den.aml.zip").content))
+    assert len(dz.namelist()) == 4 and all(n.endswith(".aml") for n in dz.namelist())
+    az = zipfile.ZipFile(io.BytesIO(client.get("/labels.aml.zip").content))
+    assert len(az.namelist()) == len(z.namelist())
+    assert 'href="/labels/Den-C.aml"' in sheet and 'href="/labels.aml.zip"' in sheet and 'href="/labels/printer/Den.aml.zip"' in sheet
     assert 'href="/labels/printer/Den.pdf"' in sheet and 'href="/labels.pdf"' in sheet
     assert sheet.count('class="printer"') == 2 and "QIDI Q2" in sheet and 'data-tab="labels"' in sheet and "/static/nav.js?v=" in sheet and "nav.js?v=2" not in sheet
     assert client.get("/").status_code == 200 and client.get("/s/Den-C").status_code == 200
