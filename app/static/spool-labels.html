@@ -21,6 +21,11 @@ button:disabled{opacity:.5}
 .hint{color:var(--dim);font-size:14px;margin:0 0 10px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .tools{margin-bottom:10px}
+h2.fold{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:18px 0 6px}
+h2.fold button{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+h2.fold button::before{content:"";border:5px solid transparent;border-left:7px solid currentColor;margin-right:-2px;transition:transform .15s}
+h2.fold button[aria-expanded=true]::before{transform:rotate(90deg) translate(2px,2px)}
+h2.fold small{text-transform:none;letter-spacing:0}
 input[type=search]{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;flex:1;min-width:200px}
 .seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .seg button{border:0;border-radius:0;background:transparent}
@@ -80,12 +85,12 @@ The QR code is read by SpoolSwitch and by Spoolman. 3DFP labels already on spool
   <div class="msg" id="pMsg" role="status"></div><div id="pList"></div>
 </details>
 
+<h2 class="fold"><button id="spFold" aria-expanded="false" aria-controls="grid">Spools <small id="count">Loading…</small></button></h2>
 <div class="row tools">
   <input type="search" id="q" placeholder="Search brand, type, color, number" aria-label="Search spools">
   <div class="seg" id="size" role="group" aria-label="Label size"></div>
 </div>
-<p class="hint" id="count">Loading…</p>
-<div class="grid" id="grid"></div>
+<div class="grid" id="grid" hidden></div>
 <div class="bar" id="bar" hidden><span id="picked"></span><button class="btn" data-get="pdf">PDF</button>
   <button class="btn pri" data-get="aml">AML ZIP</button><button id="clear">Clear</button></div>
 
@@ -108,7 +113,7 @@ function shown() {
 }
 function render() {
   const list = shown(), [w, h] = size.split('x');
-  $('#count').textContent = `${list.length} spool${list.length === 1 ? '' : 's'}`;
+  $('#count').textContent = $('#q').value.trim() ? `(${list.length} match${list.length === 1 ? '' : 'es'})` : `(${list.length})`;
   $('#grid').style.setProperty('--ar', `${w}/${h}`);
   $('#grid').innerHTML = list.map(s => `<div class="sp${picked.has(s.id) ? ' on' : ''}" data-id="${s.id}">
     <div class="pic"><img loading="lazy" src="/labels/spool/${s.id}.png?size=${size}&v=${stamp}" alt="Label of spool ${s.id}"></div>
@@ -132,7 +137,15 @@ async function load() {
   spools = r.spools.map(s => ({...s, find: `#${s.id} ${s.brand} ${s.type} ${s.name} ${s.location} ${s.notes.join(' ')}`.toLowerCase()}));
   sizes(r.sizes); render();
 }
-$('#q').oninput = render;
+// The spool list folds away like the Slots page's; the search box stays, and typing opens the list.
+const FOLD_KEY = 'spoolswitch.labelSpoolsOpen';
+function listOpen(open, remember = true) {
+  $('#grid').hidden = !open; $('#spFold').setAttribute('aria-expanded', open);
+  if (remember) try { localStorage.setItem(FOLD_KEY, open ? '1' : '0'); } catch (e) {}
+}
+$('#spFold').onclick = () => listOpen($('#grid').hidden);
+try { listOpen(localStorage.getItem(FOLD_KEY) === '1', false); } catch (e) {}
+$('#q').oninput = () => { if ($('#q').value.trim()) listOpen(true, false); render(); };
 $('#size').onclick = e => { const b = e.target.closest('[data-size]'); if (!b) return;
   size = b.dataset.size; try { localStorage.setItem('labelSize', size); } catch (e) {}
   sizes([...document.querySelectorAll('[data-size]')].map(x => x.dataset.size)); render(); };
