@@ -29,10 +29,12 @@ QR_MODULE = {"40x30": 10, "50x30": 12.5}
 
 
 # ---- brand logos ------------------------------------------------------------------------
-# Label logos from 3D Filament Profiles' public repo, downloaded to the data folder when first needed. They are the
-# brands' trademarks and that repo has no license, so none are kept in this one.
+# Label logos: one uploaded or put in the data folder wins; then the few in app/logos/ (brands that repo lacks,
+# prepared for this app by its owner); then 3D Filament Profiles' public repo, downloaded when first needed.
+# Logos are their brands' trademarks, shown only to name the brand on a spool's label.
 LOGO_URL = "https://raw.githubusercontent.com/MarksMakerSpace/filament-profiles/main/logos/label/{}.png"
 LOGO_MAX_BYTES = 2_000_000
+BUNDLED_LOGOS = Path(__file__).parent / "logos"
 # Spoolman manufacturer name -> logo file name, where they differ
 LOGO_ALIASES = {"qidi": "qidi-tech", "bambu": "bambu-lab", "bambulab": "bambu-lab", "marsworks": "marswork"}
 
@@ -54,8 +56,12 @@ class Logos:
         if not slug:
             return None
         path = self.folder / f"{slug}.png"
-        if not path.exists() and not await self._download(slug, path):
-            return None
+        if not path.exists():
+            bundled = BUNDLED_LOGOS / f"{slug}.png"
+            if bundled.exists():
+                path = bundled
+            elif not await self._download(slug, path):
+                return None
         try:
             logo = Image.open(path).convert("RGBA")
         except (OSError, SyntaxError) as exc:
@@ -79,7 +85,7 @@ class Logos:
         return path
 
     def remove(self, brand: str) -> bool:
-        """Delete a brand's logo file. The repo's logo, if it has one, is downloaded again when next needed."""
+        """Delete a brand's own logo file. A logo bundled with the app, or the repo's, is then used again."""
         slug = logo_slug(brand)
         path = self.folder / f"{slug}.png"
         self._skip.pop(slug, None)
@@ -89,8 +95,10 @@ class Logos:
         return False
 
     def path(self, brand: str) -> Path | None:
-        p = self.folder / f"{logo_slug(brand)}.png"
-        return p if p.exists() else None
+        for p in (self.folder / f"{logo_slug(brand)}.png", BUNDLED_LOGOS / f"{logo_slug(brand)}.png"):
+            if p.exists():
+                return p
+        return None
 
     async def _download(self, slug: str, path: Path) -> bool:
         if self._skip.get(slug, 0) > time.time():

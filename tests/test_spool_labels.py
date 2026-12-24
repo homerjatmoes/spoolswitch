@@ -233,3 +233,19 @@ def test_logo_section_upload_replace_remove(client, world, settings):
     assert client.post(f"/api/logos?brand={brand}", content=b"junk").status_code == 400
     assert client.delete(f"/api/logos?brand={brand}").json()["ok"]
     assert not (settings.data_dir / "logos" / f"{slug}.png").exists()
+
+
+def test_bundled_logos_are_used_and_an_upload_wins(client, world, settings):
+    from app.spool_labels import BUNDLED_LOGOS
+    assert {p.stem for p in BUNDLED_LOGOS.glob("*.png")} >= {"make-market", "hobby-lobby", "insignia", "3d-solutech", "smartbuy"}
+    world.spools[40] = mk_spool(40, "Make Market", "PLA", "Matte Red", "FF0033", "Shelf")
+    row = next(b for b in client.get("/api/logos").json()["brands"] if b["brand"] == "Make Market")
+    assert row["has"] and not row["own"] and "make-market" not in world.logo_asks     # bundled: nothing downloaded
+    assert client.get("/api/logos/make-market.png").status_code == 200
+    pic = io.BytesIO(); Image.new("RGB", (100, 40), "black").save(pic, "PNG")
+    client.post("/api/logos?brand=Make Market", content=pic.getvalue())
+    row = next(b for b in client.get("/api/logos").json()["brands"] if b["brand"] == "Make Market")
+    assert row["own"] and (settings.data_dir / "logos" / "make-market.png").exists()
+    client.delete("/api/logos?brand=Make Market")
+    row = next(b for b in client.get("/api/logos").json()["brands"] if b["brand"] == "Make Market")
+    assert row["has"] and not row["own"]                                              # back to the bundled one

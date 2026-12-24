@@ -211,7 +211,7 @@ async function logos() {
     ${b.has ? `<span class="prev"><img src="/api/logos/${encodeURIComponent(b.slug)}.png?t=${t}" alt="${esc(b.brand)} logo"></span>`
             : '<span class="prev none">no logo</span>'}
     <button data-up="${esc(b.brand)}">${b.has ? 'Replace' : 'Upload'}</button>
-    ${b.has ? `<button data-rm="${esc(b.brand)}">Remove</button>` : ''}</div>`).join('');
+    ${b.own ? `<button data-rm="${esc(b.brand)}">Remove</button>` : ''}</div>`).join('');
 }
 $('#lList').onclick = async e => {
   const up = e.target.closest('[data-up]'), rm = e.target.closest('[data-rm]');

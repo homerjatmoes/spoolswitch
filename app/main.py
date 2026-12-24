@@ -405,8 +405,9 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                 count[b] = count.get(b, 0) + 1
         brands = sorted(count, key=str.lower)
         got = await asyncio.gather(*(state["logos"].get(b) for b in brands))
-        rows = [{"brand": b, "slug": spool_labels.logo_slug(b), "spools": count[b], "has": g is not None}
-                for b, g in zip(brands, got)]
+        folder = state["logos"].folder
+        rows = [{"brand": b, "slug": spool_labels.logo_slug(b), "spools": count[b], "has": g is not None,
+                 "own": (folder / f"{spool_labels.logo_slug(b)}.png").exists()} for b, g in zip(brands, got)]
         rows.sort(key=lambda r: (r["has"], r["brand"].lower()))
         return {"brands": rows, "width": spool_labels.LOGO_WIDTH}
 
