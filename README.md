@@ -76,7 +76,7 @@ for one PDF with a label per page, or a ZIP of `.aml` files.
   section lists every brand among your spools, missing ones first, with **Upload**, **Replace** and **Remove**. An
   uploaded picture (PNG, JPG or WebP) is cleaned up the way that repo asks: black on transparent, trimmed, 400 px wide.
   A wide, one-line logo prints best. You can also put `brand-name.png` in `<data>/logos/` yourself (lowercase, hyphens).
-  Six logos the repo lacks (Make Market, Hobby Lobby, Insignia, 3D Solutech, Smartbuy, YOOPAI) ship in `app/logos/`; an
+  Seven logos the repo lacks (Make Market, Hobby Lobby, Insignia, 3D Solutech, Smartbuy, YOOPAI, CHCKX) ship in `app/logos/`; an
   uploaded logo wins over them, and **Remove** goes back to the bundled one. Logos are their brands' trademarks, used
   only to name the brand on a spool label.
 - **Missing temperatures:** looks up nozzle and bed temperatures on 3DFP by the filament's own 3DFP number (the
