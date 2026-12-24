@@ -18,6 +18,10 @@ body{margin:0;background:linear-gradient(160deg,#212d4f,#121829 340px) no-repeat
 h1{font-size:20px;margin:4px 0 12px;display:flex;justify-content:space-between;align-items:center}
 .brand{display:flex;align-items:center;gap:10px}.brand img{width:36px;height:36px}.brand em{font-style:normal;color:var(--hot)}
 h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:18px 0 6px}
+h2 button.fold{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+h2 button.fold::before{content:"";border:5px solid transparent;border-left:7px solid currentColor;margin-right:-2px;transition:transform .15s}
+h2 button.fold[aria-expanded=true]::before{transform:rotate(90deg) translate(2px,2px)}
+h2 button.fold small{text-transform:none;letter-spacing:0}
 button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer}
 button.pri{background:var(--acc);border-color:var(--acc);color:#0e1424;font-weight:600}
 button:disabled{opacity:.5}
@@ -86,10 +90,10 @@ a{color:var(--acc)}
 <h2>Printers</h2>
 <div id="printers">Loading…</div>
 
-<h2>Spools</h2>
+<h2><button class="fold" id="spFold" aria-expanded="false" aria-controls="spools">Spools <small id="spCount"></small></button></h2>
 <div id="linkHint" class="note" style="display:none"></div>
 <input id="q" type="search" placeholder="Search spools (name, material, location, id)">
-<div id="spools"></div>
+<div id="spools" hidden></div>
 
 <h2>History</h2>
 <div id="history"></div>
@@ -172,7 +176,17 @@ function renderSlots() {
   document.querySelectorAll('.slot').forEach(b => b.onclick = () => setSlot({key: b.dataset.key, location: b.dataset.loc}));
 }
 
+// The spool list folds away; the search box stays. Searching, or a scan that asks to pick a spool, opens it.
+const FOLD_KEY = 'spoolswitch.spoolsOpen';
+function spoolsOpen(open, remember = true) {
+  $('#spools').hidden = !open; $('#spFold').setAttribute('aria-expanded', open);
+  if (remember) try { localStorage.setItem(FOLD_KEY, open ? '1' : '0'); } catch (e) {}
+}
+$('#spFold').onclick = () => spoolsOpen($('#spools').hidden);
+try { spoolsOpen(localStorage.getItem(FOLD_KEY) === '1', false); } catch (e) {}
+
 function renderSpools() {
+  $('#spCount').textContent = $('#q').value.trim() ? `(${spoolsCache.length} match${spoolsCache.length === 1 ? '' : 'es'})` : `(${spoolsCache.length})`;
   $('#spools').innerHTML = spoolsCache.map(s =>
     `<button class="spool" data-id="${s.id}">${sw(s)}<span class="t"><b>${esc(s.label)}</b><small>#${s.id}${s.remaining != null ? ' · ' + s.remaining + ' g' : ''}${s.location ? ' · ' + esc(s.location) : ''}</small></span></button>`).join('')
     || '<small>No spools match.</small>';
@@ -253,7 +267,7 @@ async function handleText(text, fromCam) {
     }
     else if (r.kind === 'choose') {
       if (navigator.vibrate) navigator.vibrate(30);
-      spoolsCache = r.spools; renderSpools(); toast(r.message, true);
+      spoolsCache = r.spools; renderSpools(); spoolsOpen(true, false); toast(r.message, true);
       document.querySelector('#spools').scrollIntoView({behavior: 'smooth'});
     }
     else if (r.kind === 'tdfp') {
@@ -283,7 +297,7 @@ $('#unloadBtn').onclick = async () => {
     await refresh();
   } catch (e) { toast(e.message, true); } finally { busy = false; }
 };
-let qt; $('#q').oninput = () => { clearTimeout(qt); qt = setTimeout(loadSpools, 200); };
+let qt; $('#q').oninput = () => { if ($('#q').value.trim()) spoolsOpen(true, false); clearTimeout(qt); qt = setTimeout(loadSpools, 200); };
 
 // ---- camera scanning ----------------------------------------------------------------
 // Small 3DFP labels have dense QR codes: ask for a high-res stream, read the framed center at full
