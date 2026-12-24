@@ -393,6 +393,44 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             {**summarize(s), "brand": lb["brand"], "type": lb["material"], "name": lb["name"],
              "notes": spool_labels.notes(lb, logos[lb["brand"]] is not None)} for s, lb in rows]}
 
+    @app.get("/api/logos")
+    async def api_logos():
+        """Every brand among the active spools, whether its labels have a logo, missing ones first."""
+        spools = await _spools()
+        links = _link_codes(spools)
+        count: dict[str, int] = {}
+        for s in spools:
+            b = _spool_label(s, links)["brand"]
+            if b:
+                count[b] = count.get(b, 0) + 1
+        brands = sorted(count, key=str.lower)
+        got = await asyncio.gather(*(state["logos"].get(b) for b in brands))
+        rows = [{"brand": b, "slug": spool_labels.logo_slug(b), "spools": count[b], "has": g is not None}
+                for b, g in zip(brands, got)]
+        rows.sort(key=lambda r: (r["has"], r["brand"].lower()))
+        return {"brands": rows, "width": spool_labels.LOGO_WIDTH}
+
+    @app.get("/api/logos/{slug}.png")
+    async def api_logo_file(slug: str):
+        p = state["logos"].path(slug)
+        if not p:
+            raise HTTPException(404, "no logo")
+        return FileResponse(p, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+    @app.post("/api/logos")
+    async def api_logo_upload(request: Request, brand: str):
+        """The picture is the request body (any format Pillow reads). Cleaned to black on transparent, 400 px."""
+        data = await request.body()
+        try:
+            path = await asyncio.to_thread(state["logos"].put, brand, data)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        return {"ok": True, "slug": path.stem}
+
+    @app.delete("/api/logos")
+    async def api_logo_remove(brand: str):
+        return {"ok": state["logos"].remove(brand)}
+
     @app.get("/labels/spool/{spool_id}.{ext}")
     async def spool_label_one(spool_id: int, ext: str, size: str = "40x30", download: bool = False):
         if ext not in LABEL_TYPES:

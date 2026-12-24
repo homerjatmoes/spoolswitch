@@ -42,6 +42,13 @@ details summary small{font-weight:400;color:var(--dim)}
 .list div{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line);padding:5px 0}
 .list span:last-child{color:var(--dim);text-align:right}
 .msg{font-size:14px;margin:8px 0}.msg.bad{color:var(--warn)}
+.logos{margin:8px 0;font-size:14px}
+.logos .lg{display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);padding:7px 0;flex-wrap:wrap}
+.logos .lg b{font-weight:500;flex:1;min-width:140px}.logos .lg b small{display:block;color:var(--dim);font-weight:400}
+.logos .lg .prev{background:#fff;border-radius:6px;height:40px;width:150px;display:flex;align-items:center;justify-content:center;padding:4px}
+.logos .lg .prev img{max-width:100%;max-height:100%}
+.logos .lg .none{color:var(--warn);background:transparent;border:1px dashed var(--line)}
+.logos .lg button{padding:7px 12px}
 .bar{position:fixed;left:0;right:0;bottom:0;background:#1c2440f5;border-top:1px solid var(--line);padding:10px max(12px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap}
 </style>
 </head>
@@ -56,6 +63,15 @@ The QR code is read by SpoolSwitch and by Spoolman. 3DFP labels already on spool
   <div class="row"><button id="tLook"></button><button class="pri" id="tWrite"></button></div>
   <div class="msg" id="tMsg" role="status"></div>
   <div id="tFill"></div><div id="tLeft"></div>
+</details>
+
+<details class="card" id="logos" hidden><summary>Logos <small id="lSum"></small></summary>
+  <p class="hint">Upload a picture of a brand's logo (PNG, JPG or WebP). It's turned into black on transparent, trimmed and
+  scaled to 400 px wide, the way the label logo repo asks, and kept on your server in <code>appdata/spoolswitch/logos</code>,
+  never in the public repository. Replacing or removing one changes every label of that brand.</p>
+  <div class="msg" id="lMsg" role="status"></div>
+  <div class="logos" id="lList"></div>
+  <input type="file" id="lFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
 </details>
 
 <details class="card" id="prices" hidden><summary>Missing costs <small id="pSum"></small></summary>
@@ -182,6 +198,40 @@ $('#pWrite').onclick = async () => {
     $('#pMsg').textContent = `Cost set on ${r.written} spool${r.written === 1 ? '' : 's'}.` + (r.errors.length ? ' Not set: ' + r.errors.join('; ') : '');
   } catch (e) { $('#pMsg').textContent = e.message; } finally { $('#pWrite').disabled = false; }
 };
+// ---- logos
+let logoFor = null;
+async function logos() {
+  const r = await api('/api/logos'), missing = r.brands.filter(b => !b.has).length;
+  $('#logos').hidden = !r.brands.length;
+  $('#lSum').textContent = missing ? `${missing} brand${missing === 1 ? '' : 's'} without a logo` : 'every brand has one';
+  $('#lSum').style.color = missing ? 'var(--warn)' : '';
+  const t = Date.now();
+  $('#lList').innerHTML = r.brands.map(b => `<div class="lg">
+    <b>${esc(b.brand)}<small>${b.spools} spool${b.spools === 1 ? '' : 's'}</small></b>
+    ${b.has ? `<span class="prev"><img src="/api/logos/${encodeURIComponent(b.slug)}.png?t=${t}" alt="${esc(b.brand)} logo"></span>`
+            : '<span class="prev none">no logo</span>'}
+    <button data-up="${esc(b.brand)}">${b.has ? 'Replace' : 'Upload'}</button>
+    ${b.has ? `<button data-rm="${esc(b.brand)}">Remove</button>` : ''}</div>`).join('');
+}
+$('#lList').onclick = async e => {
+  const up = e.target.closest('[data-up]'), rm = e.target.closest('[data-rm]');
+  if (up) { logoFor = up.dataset.up; $('#lFile').value = ''; $('#lFile').click(); }
+  if (rm && confirm(`Remove the ${rm.dataset.rm} logo? Its labels show the brand name instead (or the logo repo's, if it has one).`)) {
+    await fetch('/api/logos?brand=' + encodeURIComponent(rm.dataset.rm), {method: 'DELETE'});
+    $('#lMsg').textContent = `Removed the ${rm.dataset.rm} logo.`; await logos(); await load();
+  }
+};
+$('#lFile').onchange = async () => {
+  const f = $('#lFile').files[0]; if (!f || !logoFor) return;
+  $('#lMsg').className = 'msg'; $('#lMsg').textContent = `Uploading the ${logoFor} logo…`;
+  try {
+    const r = await fetch('/api/logos?brand=' + encodeURIComponent(logoFor), {method: 'POST', body: f, headers: {'Content-Type': f.type || 'application/octet-stream'}});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || r.statusText);
+    $('#lMsg').textContent = `Saved the ${logoFor} logo.`; await logos(); await load();
+  } catch (e) { $('#lMsg').className = 'msg bad'; $('#lMsg').textContent = `${logoFor}: ${e.message}`; }
+};
+logos().catch(() => {});
 prices().catch(() => {});
 load().catch(e => { $('#count').textContent = e.message; });
 temps();

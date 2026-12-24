@@ -65,6 +65,33 @@ class Logos:
         flat.alpha_composite(logo)
         return flat.convert("L")
 
+    def put(self, brand: str, data: bytes) -> Path:
+        """Save an uploaded logo for a brand as <slug>.png, cleaned up the way the logo repo asks: black on a
+        transparent background, trimmed, 400 px wide. Replaces any logo the brand had."""
+        slug = logo_slug(brand)
+        if not slug:
+            raise ValueError("no brand name")
+        img = clean_logo(data)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder / f"{slug}.png"
+        img.save(path)
+        self._skip.pop(slug, None)
+        return path
+
+    def remove(self, brand: str) -> bool:
+        """Delete a brand's logo file. The repo's logo, if it has one, is downloaded again when next needed."""
+        slug = logo_slug(brand)
+        path = self.folder / f"{slug}.png"
+        self._skip.pop(slug, None)
+        if path.exists():
+            path.unlink()
+            return True
+        return False
+
+    def path(self, brand: str) -> Path | None:
+        p = self.folder / f"{logo_slug(brand)}.png"
+        return p if p.exists() else None
+
     async def _download(self, slug: str, path: Path) -> bool:
         if self._skip.get(slug, 0) > time.time():
             return False
@@ -82,6 +109,36 @@ class Logos:
             log.info("logo %s: %s", slug, exc)
         self._skip[slug] = time.time() + wait
         return False
+
+
+LOGO_WIDTH = 400
+
+
+def clean_logo(data: bytes) -> Image.Image:
+    """Any picture of a logo -> black on transparent, trimmed, LOGO_WIDTH px wide (the logo repo's label spec).
+    Light parts (white or a light background) become transparent; dark parts black, keeping soft edges."""
+    if len(data) > LOGO_MAX_BYTES * 3:
+        raise ValueError("picture is too big (6 MB at most)")
+    try:
+        src = Image.open(io.BytesIO(data))
+        src.load()
+    except (OSError, SyntaxError) as exc:
+        raise ValueError(f"not a picture this can read ({exc})") from None
+    rgba = src.convert("RGBA")
+    flat = Image.new("RGBA", rgba.size, "white")
+    flat.alpha_composite(rgba)
+    gray = flat.convert("L")
+    # darkness -> opacity, with near-white dropped and near-black made solid so edges stay crisp when printed
+    alpha = gray.point(lambda v: 0 if v > 235 else 255 if v < 60 else round((235 - v) * 255 / 175))
+    box = alpha.getbbox()
+    if not box:
+        raise ValueError("the picture has no dark parts to use as a logo")
+    alpha = alpha.crop(box)
+    if alpha.width != LOGO_WIDTH:
+        alpha = alpha.resize((LOGO_WIDTH, max(1, round(alpha.height * LOGO_WIDTH / alpha.width))), Image.LANCZOS)
+    out = Image.new("RGBA", alpha.size, (0, 0, 0, 0))
+    out.putalpha(alpha)
+    return out
 
 
 # ---- filament type and color name ----------------------------------------------------------

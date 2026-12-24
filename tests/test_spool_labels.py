@@ -8,7 +8,7 @@ import zipfile
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from app.main import create_app
 from app.slots import _SPOOLMAN_QR
@@ -202,3 +202,34 @@ def test_new_spools_from_3dfp_get_the_default(linked, world):
     linked.post("/api/sync/poll", json={})
     new = [s for s in world.spools.values() if "NEWONE" in str(s["extra"])]
     assert len(new) == 1 and new[0]["price"] == 20.0
+
+
+def test_clean_logo_makes_black_on_transparent_400_wide():
+    from app.spool_labels import clean_logo
+    src = Image.new("RGB", (300, 120), "white")
+    ImageDraw.Draw(src).rectangle((50, 30, 250, 90), fill=(20, 20, 20))
+    buf = io.BytesIO(); src.save(buf, "JPEG")
+    out = clean_logo(buf.getvalue())
+    assert out.mode == "RGBA" and out.width == 400 and abs(out.height - 400 * 61 / 201) < 3   # trimmed to the dark part
+    assert out.getpixel((200, out.height // 2)) == (0, 0, 0, 255)
+    with pytest.raises(ValueError):
+        clean_logo(b"not a picture")
+    blank = io.BytesIO(); Image.new("RGB", (50, 50), "white").save(blank, "PNG")
+    with pytest.raises(ValueError):
+        clean_logo(blank.getvalue())
+
+
+def test_logo_section_upload_replace_remove(client, world, settings):
+    brands = client.get("/api/logos").json()["brands"]
+    assert brands and brands == sorted(brands, key=lambda b: (b["has"], b["brand"].lower()))
+    brand = next(b for b in brands if not b["has"])["brand"]
+    pic = io.BytesIO(); im = Image.new("RGB", (200, 80), "white"); ImageDraw.Draw(im).ellipse((20, 10, 180, 70), fill="black"); im.save(pic, "PNG")
+    r = client.post(f"/api/logos?brand={brand}", content=pic.getvalue(), headers={"Content-Type": "image/png"})
+    assert r.status_code == 200
+    slug = r.json()["slug"]
+    assert (settings.data_dir / "logos" / f"{slug}.png").exists()
+    row = next(b for b in client.get("/api/logos").json()["brands"] if b["brand"] == brand)
+    assert row["has"] and client.get(f"/api/logos/{slug}.png").status_code == 200
+    assert client.post(f"/api/logos?brand={brand}", content=b"junk").status_code == 400
+    assert client.delete(f"/api/logos?brand={brand}").json()["ok"]
+    assert not (settings.data_dir / "logos" / f"{slug}.png").exists()
