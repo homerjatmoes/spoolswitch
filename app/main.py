@@ -55,6 +55,13 @@ class LinkReq(BaseModel):
     create: list[str] = []
 
 
+def _page(name: str) -> HTMLResponse:
+    """A static page with its scripts' addresses tied to the app version, so a browser or proxy holding an older
+    copy of a script can't serve it with a newer page."""
+    html = (STATIC / name).read_text(encoding="utf-8").replace(".js?v=2", f".js?v={__version__}")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+
 def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None = None) -> FastAPI:
     settings = settings or load_settings()
     logging.basicConfig(level=settings.log_level.upper(), format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -278,7 +285,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
 
     @app.get("/link")
     async def link_page():
-        return FileResponse(STATIC / "link.html")
+        return _page("link.html")
 
     @app.get("/api/history")
     async def api_history():
@@ -371,7 +378,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
 
     @app.get("/labels/spools")
     async def spool_labels_page():
-        return FileResponse(STATIC / "spool-labels.html")
+        return _page("spool-labels.html")
 
     @app.get("/api/labels/spools")
     async def api_spool_labels():
@@ -487,7 +494,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     @app.get("/")
     @app.get("/s/{key}")
     async def index(key: str = ""):
-        return FileResponse(STATIC / "index.html")
+        return _page("index.html")
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

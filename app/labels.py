@@ -5,6 +5,7 @@ import io
 from html import escape
 from pathlib import Path
 
+from . import __version__
 import qrcode
 from PIL import Image, ImageDraw, ImageFont
 from qrcode.constants import ERROR_CORRECT_M
@@ -201,7 +202,7 @@ a{{color:var(--acc)}}
 .lab img{{display:block;width:100%;aspect-ratio:4/3;background:#fff;border-radius:4px;image-rendering:pixelated}}
 .lab small{{display:block;margin-top:6px;font-size:13px;color:var(--dim)}}
 </style></head><body>
-<div id="top" data-tab="labels"></div><script src="/static/nav.js?v=2"></script>
+<div id="top" data-tab="labels"></div><script src="/static/nav.js?v={__version__}"></script>
 <p class="hint">40 × 30 mm thermal labels at 203 dpi (Phomemo M200 and similar). Tap a label to download it as a PDF.
 PDFs have one 40 × 30 mm label per page: open them in Labelife to print one or many at once, at 100%.</p>
 {warn}<div class="row"><a class="pri" href="/labels.pdf" download="SpoolSwitch-slot-labels.pdf">All labels (PDF)</a>
