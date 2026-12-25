@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -14,6 +15,7 @@ import android.nfc.Tag;
 import android.nfc.tech.MifareClassic;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Vibrator;
 import android.text.InputType;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -49,6 +51,8 @@ public class MainActivity extends Activity {
     private String baseUrl;
     private volatile byte[] pending;                           // 16 bytes waiting for a tag, or null
     private volatile long pendingAt;
+    private volatile boolean reading;                          // a read of block 4 is waiting for a tag
+    private volatile long readingAt;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -186,10 +190,15 @@ public class MainActivity extends Activity {
         if (tag == null) {
             return;
         }
+        if (reading && System.currentTimeMillis() - readingAt <= WRITE_WINDOW_MS) {
+            reading = false;
+            new Thread(() -> read(tag)).start();
+            return;
+        }
         final byte[] data = pending;
         if (data == null || System.currentTimeMillis() - pendingAt > WRITE_WINDOW_MS) {
             pending = null;
-            status("info", "Tag seen, but nothing is waiting to be written. Press Write tag first.");
+            status("info", "Tag seen, but nothing is waiting. Press Write tag or Read tag first.");
             return;
         }
         new Thread(() -> write(tag, data)).start();           // NFC I/O must stay off the UI thread
@@ -217,7 +226,7 @@ public class MainActivity extends Activity {
                 return;
             }
             pending = null;
-            status("ok", "Written and checked.");
+            status("ok", hex(back).substring(0, 6) + " (read back from the tag)");
         } catch (Exception e) {
             status("error", "Could not write: " + e.getMessage() + ". Hold the tag steady against the back of the phone and try again.");
         } finally {
@@ -228,8 +237,72 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void read(Tag tag) {
+        MifareClassic mfc = MifareClassic.get(tag);
+        if (mfc == null) {
+            readResult(null, null, "That is not a MIFARE Classic tag.");
+            return;
+        }
+        try {
+            mfc.connect();
+            boolean ok = mfc.authenticateSectorWithKeyA(BLOCK_SECTOR, MifareClassic.KEY_DEFAULT)
+                    || mfc.authenticateSectorWithKeyA(BLOCK_SECTOR, KEY_VENDOR);
+            if (!ok) {
+                readResult(hex(tag.getId()), null, "The tag's keys are not the factory ones, so it can't be read here.");
+                return;
+            }
+            byte[] block = mfc.readBlock(mfc.sectorToBlock(BLOCK_SECTOR));
+            readResult(hex(tag.getId()), hex(block), "");
+        } catch (Exception e) {
+            readResult(null, null, "Could not read: " + e.getMessage() + ". Hold the tag steady against the back of the phone and try again.");
+        } finally {
+            try {
+                mfc.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static String hex(byte[] b) {
+        StringBuilder sb = new StringBuilder();
+        for (byte x : b) {
+            sb.append(String.format("%02X", x));
+        }
+        return sb.toString();
+    }
+
+    /** Buzz and toast, so a write or read is felt even when the page is out of sight. */
+    @SuppressWarnings("deprecation")
+    private void feedback(final boolean ok, final String message) {
+        runOnUiThread(() -> {
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (v != null && v.hasVibrator()) {
+                if (ok) {
+                    v.vibrate(150);
+                } else {
+                    v.vibrate(new long[]{0, 120, 100, 120, 100, 120}, -1);
+                }
+            }
+        });
+    }
+
+    /** window.onTagRead(uid, block4Hex, error): block4Hex is null if it could not be read. */
+    private void readResult(final String uid, final String block, final String error) {
+        feedback(block != null, block != null ? "Read " + block.substring(0, 6) : error);
+        runOnUiThread(() -> web.evaluateJavascript("window.onTagRead && window.onTagRead("
+                + JSONObject.quote(uid == null ? "" : uid) + ","
+                + (block == null ? "null" : JSONObject.quote(block)) + ","
+                + JSONObject.quote(error) + ")", null));
+    }
+
     /** Tell the page what happened: window.onTagStatus(state, message). */
     private void status(final String state, final String message) {
+        if (state.equals("ok")) {
+            feedback(true, "Tag written: " + message);
+        } else if (state.equals("error")) {
+            feedback(false, message);
+        }
         runOnUiThread(() -> web.evaluateJavascript("window.onTagStatus && window.onTagStatus("
                 + JSONObject.quote(state) + "," + JSONObject.quote(message) + ")", null));
     }
@@ -256,14 +329,29 @@ public class MainActivity extends Activity {
             for (int i = 0; i < 16; i++) {
                 b[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
             }
+            reading = false;
             pendingAt = System.currentTimeMillis();
             pending = b;
+            status("waiting", "Hold the tag to the back of the phone.");
+        }
+
+        /** Waits for a tag, then calls window.onTagRead with what block 4 holds. */
+        @JavascriptInterface
+        public void readTag() {
+            if (nfc == null || !nfc.isEnabled()) {
+                status("error", "NFC is off. Turn it on in the phone's settings.");
+                return;
+            }
+            pending = null;
+            readingAt = System.currentTimeMillis();
+            reading = true;
             status("waiting", "Hold the tag to the back of the phone.");
         }
 
         @JavascriptInterface
         public void cancel() {
             pending = null;
+            reading = false;
         }
     }
 }

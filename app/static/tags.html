@@ -41,10 +41,14 @@ select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--li
 .edit{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
 .edit label{font-size:12px;color:var(--dim);display:flex;flex-direction:column;gap:3px}
 .more{display:block;margin:10px auto}
+.res{position:sticky;top:0;z-index:5;padding:12px 14px;border-radius:10px;margin-bottom:10px;font-weight:600;border:1px solid var(--line);background:var(--card)}
+.res.ok{background:#0f4f46;border-color:var(--acc)}.res.err{background:#5a2a0f;border-color:var(--hot)}
+.res small{display:block;font-weight:400;color:var(--dim);margin-top:4px}
 </style>
 </head>
 <body>
 <div id="top" data-tab="tags"></div><script src="/static/nav.js?v=2"></script>
+<div id="res" class="res" hidden role="status" aria-live="polite"></div>
 <p class="hint">Works out the three bytes a QIDI Box tag should hold (material, color, vendor) for each spool in Spoolman, using the
 printer's own <code>officiall_filas_list.cfg</code>. Copy the hex line into <b>MIFARE Classic Tool</b> (Write Block, sector 1 block 0) and
 tap the tag, or download a <code>.mct</code> dump. Chrome can't write these tags itself.</p>
@@ -60,6 +64,7 @@ tap the tag, or download a <code>.mct</code> dump. Chrome can't write these tags
 <div id="main" hidden>
   <div class="row tools">
     <input type="search" id="q" placeholder="Search brand, type, color, number" aria-label="Search spools">
+    <button id="readBtn" hidden>Read tag</button>
     <div class="seg" id="filter" role="group" aria-label="Show">
       <button data-f="todo" aria-pressed="true">To write</button><button data-f="warn" aria-pressed="false">Check</button><button data-f="all" aria-pressed="false">All</button>
     </div>
@@ -80,6 +85,7 @@ async function api(path, opts) {
   return j;
 }
 let cfg = null, spools = [], filter = 'todo', shown = 40, open = new Set();
+let recent = new Set();                  // spools written this visit: kept in the list so the result stays visible
 let writing = null, wmsg = '';          // the spool being written by the Android app, and what the app last said
 const inApp = () => !!(window.Android && window.Android.writeTag);
 const PAGE = 40;
@@ -95,7 +101,7 @@ const state = s => { const p = cur(s); if (!p) return 'warn';
 function visible() {
   const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
   return spools.filter(s => words.every(w => s.find.includes(w)) &&
-    (filter === 'all' || (filter === 'todo' ? state(s) !== 'done' : state(s) === 'warn')));
+    (filter === 'all' || (filter === 'todo' ? state(s) !== 'done' || recent.has(s.id) : state(s) === 'warn')));
 }
 function sw(c) { return `<span class="sw" style="background:#${esc(c)}"></span>`; }
 function card(s) {
@@ -118,7 +124,7 @@ function card(s) {
     ${p ? `<div class="hex" data-copy><b>${bytes(p)}</b>${'00'.repeat(13)}</div>` : ''}
     ${(s.pick ? [] : t.notes).map(n => `<div class="note">${esc(n)}</div>`).join('')}
     ${writing === s.id ? `<div class="msg"><b>${esc(wmsg)}</b></div>` : ''}
-    <div class="row">${p && inApp() ? (writing === s.id ? '<button data-act="cancel">Cancel</button>' : '<button class="pri" data-act="write">Write tag</button>') : ''}${p ? `<button${inApp() ? '' : ' class="pri"'} data-act="copy">Copy hex</button><a class="btn" href="/tags/spool/${s.id}.mct?m=${p.m}&c=${p.c}&v=${p.v}" download>.mct</a>` : ''}
+    <div class="row">${p && inApp() ? (writing === s.id ? '<button data-act="cancel">Cancel</button>' : '<button class="pri" data-act="write">Write tag</button>') : ''}${p ? `<button${inApp() ? '' : ' class="pri"'} data-act="copy">Copy hex</button><button data-act="mct">.mct</button>` : ''}
       <button data-act="edit">${open.has(s.id) ? 'Done' : 'Change'}</button>${p ? '<button data-act="mark">Mark written</button>' : ''} ${status}</div></div>`;
 }
 function render() {
@@ -135,9 +141,25 @@ async function load() {
                                    : 'No filament list yet: upload officiall_filas_list.cfg';
   $('#cfgBtn').className = cfg ? '' : 'pri';
   $('#main').hidden = !cfg;
+  $('#readBtn').hidden = !(cfg && inApp());
   spools = r.spools.map(s => ({...s, find: `#${s.id} ${s.brand} ${s.type} ${s.name} ${s.location}`.toLowerCase()}));
   render();
 }
+// The file is built here, with its name set, so a proxy or the browser can't turn it into .mct.txt.
+async function saveMct(id, p) {
+  const r = await fetch(`/tags/spool/${id}.mct?m=${p.m}&c=${p.c}&v=${p.v}`);
+  if (!r.ok) throw new Error('Could not make the dump');
+  const blob = new Blob([await r.text()], {type: 'application/octet-stream'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `spool-${id}-${bytes(p)}.mct`;
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+let bannerTimer = 0;
+function banner(kind, text, detail) {
+  const el = $('#res'); el.className = 'res ' + kind; el.hidden = false;
+  el.innerHTML = esc(text) + (detail ? `<small>${esc(detail)}</small>` : '');
+  clearTimeout(bannerTimer); if (kind !== 'err') bannerTimer = setTimeout(() => el.hidden = true, 60000);
+}
+$('#res').onclick = () => $('#res').hidden = true;
 async function copy(text) {
   try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
   const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; document.body.append(ta); ta.select();
@@ -162,6 +184,7 @@ $('#list').onclick = async e => {
   if (!b) { if (e.target.closest('[data-copy]')) { await copy(line(cur(s))); } return; }
   if (b.dataset.act === 'write') { writing = s.id; wmsg = 'Starting…'; window.Android.writeTag(line(cur(s))); render(); }
   if (b.dataset.act === 'cancel') { window.Android.cancel(); writing = null; render(); }
+  if (b.dataset.act === 'mct') { const p = cur(s); try { await saveMct(s.id, p); } catch (err) { banner('err', err.message); } }
   if (b.dataset.act === 'edit') { open.has(s.id) ? open.delete(s.id) : open.add(s.id); render(); }
   if (b.dataset.act === 'copy') { b.textContent = (await copy(line(cur(s)))) ? 'Copied ✓' : 'Copy failed'; setTimeout(() => b.textContent = 'Copy hex', 1500); }
   if (b.dataset.act === 'mark') { const p = cur(s); b.disabled = true;
@@ -174,16 +197,37 @@ $('#list').onchange = e => { const sel = e.target.closest('select[data-k]'); if 
   p[sel.dataset.k] = +sel.value; s.pick = p; render(); };
 // The Android app calls this while a write is waiting: state is waiting, ok, error or info.
 window.onTagStatus = async (state, msg) => {
-  if (writing === null) return;
-  const s = spools.find(x => x.id === writing), p = s && cur(s);
+  if (state === 'info') { banner('info', msg); return; }
+  if (writing === null && !reading) return;
   wmsg = msg;
-  if (state === 'ok' && p) {
-    try { const r = await api(`/api/tags/${s.id}/written`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({material: p.m, color: p.c, vendor: p.v})}); s.written = r.written; }
-    catch (err) { alert('Written to the tag, but Spoolman could not be updated: ' + err.message); }
+  if (state === 'error') { banner('err', msg); reading = false; }
+  if (state === 'ok' && writing !== null) {
+    const s = spools.find(x => x.id === writing), p = s && cur(s);
+    let saved = 'Spoolman updated.';
+    if (p) {
+      try { const r = await api(`/api/tags/${s.id}/written`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({material: p.m, color: p.c, vendor: p.v})}); s.written = r.written; recent.add(s.id); }
+      catch (err) { saved = 'But Spoolman could not be updated: ' + err.message; }
+    }
+    banner('ok', `✓ Tag written: #${s.id} ${s.brand} ${s.name}`.trim(), `${msg}. ${saved}`);
     writing = null;
   }
   render();
+};
+// Read tag: the app calls window.onTagRead(uid, block4, error) once a tag was held to the phone.
+let reading = false;
+$('#readBtn').onclick = () => { if (reading) { window.Android.cancel(); reading = false; banner('info', 'Read cancelled.'); return; }
+  reading = true; writing = null; banner('info', 'Hold the tag to the back of the phone…'); window.Android.readTag(); render(); };
+window.onTagRead = (uid, block, err) => {
+  reading = false;
+  if (!block) { banner('err', err || 'Could not read the tag.'); return; }
+  const m = parseInt(block.slice(0, 2), 16), c = parseInt(block.slice(2, 4), 16), v = parseInt(block.slice(4, 6), 16);
+  const blank = /^0+$/.test(block);
+  const name = blank ? 'Blank tag (nothing written)' :
+    `${cfg.materials[m] || 'material ' + m} · color ${c} #${cfg.colors[c] || '?'} · ${cfg.vendors[v] ?? 'vendor ' + v}`;
+  const key = block.slice(0, 6);
+  const same = spools.filter(s => s.written === key || (!s.written && bytes(cur(s)) === key)).slice(0, 6);
+  banner('ok', 'Tag: ' + name, `${key}  ·  tag ${uid}` + (same.length && !blank ? `  ·  matches ${same.map(s => '#' + s.id + (s.written ? '' : '?')).join(', ')}` : ''));
 };
 load().catch(err => { $('#cfgState').textContent = 'Could not load: ' + err.message; });
 </script>
