@@ -1,8 +1,8 @@
 // Shared header for every page: brand, version, this month's 3DFP requests left, and the page tabs.
-// A page puts <div id="top" data-tab="slots|sync|labels|spool-labels"></div> where the header goes and loads this file.
+// A page puts <div id="top" data-tab="slots|sync|labels|spool-labels|tags"></div> where the header goes and loads this file.
 (() => {
   const TABS = [["slots", "/", "Slots"], ["sync", "/link", "3DFP"], ["labels", "/labels", "Slot labels"],
-    ["spool-labels", "/labels/spools", "Spool labels"]];
+    ["spool-labels", "/labels/spools", "Spool labels"], ["tags", "/tags", "Tags"]];
   const css = `
 #top{margin:0 0 14px}
 #top .tb-bar{display:flex;align-items:center;justify-content:space-between;gap:10px}

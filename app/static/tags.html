@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e2747">
+<title>SpoolSwitch · Tags</title>
+<link rel="icon" href="/static/icons/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<style>
+:root{--bg:#121829;--card:#1c2440;--line:#2d3961;--fg:#eef1f8;--dim:#93a0bf;--acc:#2dd4bf;--hot:#ff7f3f;--warn:#f5a524;--bad:#ff5d5d}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;max-width:980px;background:linear-gradient(160deg,#212d4f,#121829 340px) no-repeat,var(--bg);color:var(--fg);font:16px/1.35 system-ui,sans-serif;padding:12px max(12px,env(safe-area-inset-right)) 40px}
+a{color:var(--acc)}
+button,.btn{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer;text-decoration:none;display:inline-block}
+button.pri,.btn.pri{background:var(--acc);border-color:var(--acc);color:#0e1424;font-weight:600}
+button:disabled{opacity:.5}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px}
+.hint{color:var(--dim);font-size:14px;margin:0 0 10px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tools{margin-bottom:10px}
+input[type=search]{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;flex:1;min-width:200px}
+select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;max-width:100%}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:transparent}
+.seg button[aria-pressed=true]{background:var(--acc);color:#0e1424;font-weight:600}
+.msg{font-size:14px;margin:8px 0}.msg.bad{color:var(--warn)}
+.sp{display:flex;flex-direction:column;gap:8px}
+.sp .head{display:flex;gap:10px;align-items:center}
+.sw{width:26px;height:26px;border-radius:6px;border:1px solid var(--line);flex:none}
+.sp .head b{font-weight:500;flex:1;min-width:0}.sp .head small{display:block;color:var(--dim);font-size:13px}
+.pick{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:14px}
+.pick .sw{width:18px;height:18px}
+.pick .v{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 8px}
+.hex{font:600 15px ui-monospace,monospace;letter-spacing:.02em;white-space:nowrap;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;overflow-wrap:anywhere}
+.hex b{color:var(--acc)}
+.note{color:var(--warn);font-size:13px}
+.ok{color:var(--acc);font-size:13px}
+.edit{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.edit label{font-size:12px;color:var(--dim);display:flex;flex-direction:column;gap:3px}
+.more{display:block;margin:10px auto}
+</style>
+</head>
+<body>
+<div id="top" data-tab="tags"></div><script src="/static/nav.js?v=2"></script>
+<p class="hint">Works out the three bytes a QIDI Box tag should hold (material, color, vendor) for each spool in Spoolman, using the
+printer's own <code>officiall_filas_list.cfg</code>. Copy the hex line into <b>MIFARE Classic Tool</b> (Write Block, sector 1 block 0) and
+tap the tag, or download a <code>.mct</code> dump. Chrome can't write these tags itself.</p>
+
+<div class="card" id="cfgCard">
+  <div class="row"><b id="cfgState">Loading…</b><button id="cfgBtn" class="pri">Upload list…</button></div>
+  <input type="file" id="cfgFile" accept=".cfg,.txt,text/plain" hidden>
+  <p class="hint" style="margin:8px 0 0">Use the same file that's on the printers and in the reader. If you change it, upload it again:
+  the numbers on a tag mean positions in that list.</p>
+  <div class="msg" id="cfgMsg" role="status"></div>
+</div>
+
+<div id="main" hidden>
+  <div class="row tools">
+    <input type="search" id="q" placeholder="Search brand, type, color, number" aria-label="Search spools">
+    <div class="seg" id="filter" role="group" aria-label="Show">
+      <button data-f="todo" aria-pressed="true">To write</button><button data-f="warn" aria-pressed="false">Check</button><button data-f="all" aria-pressed="false">All</button>
+    </div>
+  </div>
+  <p class="hint" id="count"></p>
+  <div id="list"></div>
+  <button class="more" id="more" hidden>Show more</button>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const hex2 = n => Number(n).toString(16).toUpperCase().padStart(2, '0');
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j && (j.detail || j.error)) || r.statusText);
+  return j;
+}
+let cfg = null, spools = [], filter = 'todo', shown = 40, open = new Set();
+const PAGE = 40;
+
+// What a spool's tag currently says: the suggestion unless the user changed a picker on this page.
+const cur = s => s.pick || (s.tag.hex ? {m: s.tag.material, c: s.tag.color, v: s.tag.vendor} : null);
+const line = p => p ? `${hex2(p.m)}${hex2(p.c)}${hex2(p.v)}` + '00'.repeat(13) : '';
+const bytes = p => p ? `${hex2(p.m)}${hex2(p.c)}${hex2(p.v)}` : '';
+const state = s => { const p = cur(s); if (!p) return 'warn';
+  if (s.written) return s.written === bytes(p) ? 'done' : 'warn';
+  return s.tag.notes.length && !s.pick ? 'warn' : 'todo'; };
+
+function visible() {
+  const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
+  return spools.filter(s => words.every(w => s.find.includes(w)) &&
+    (filter === 'all' || (filter === 'todo' ? state(s) !== 'done' : state(s) === 'warn')));
+}
+function sw(c) { return `<span class="sw" style="background:#${esc(c)}"></span>`; }
+function card(s) {
+  const p = cur(s), st = state(s), t = s.tag;
+  const mname = p ? (cfg.materials[p.m] || '?') : 'none', vname = p ? (cfg.vendors[p.v] ?? '?') : '';
+  const picks = open.has(s.id) ? `<div class="edit">
+      <label>Material<select data-k="m">${Object.entries(cfg.materials).map(([n, name]) =>
+        `<option value="${n}"${p && +n === p.m ? ' selected' : ''}>${n} · ${esc(name)}${+n > cfg.stock_max ? ' (past 50)' : ''}</option>`).join('')}</select></label>
+      <label>Color<select data-k="c">${Object.entries(cfg.colors).map(([n, h]) =>
+        `<option value="${n}"${p && +n === p.c ? ' selected' : ''}>${n} · #${h}</option>`).join('')}</select></label>
+      <label>Vendor<select data-k="v">${Object.entries(cfg.vendors).map(([n, name]) =>
+        `<option value="${n}"${p && +n === p.v ? ' selected' : ''}>${n} · ${esc(name)}</option>`).join('')}</select></label></div>` : '';
+  const status = s.written ? (p && s.written === bytes(p) ? `<span class="ok">✓ written (${s.written})</span>`
+      : `<span class="note">written as ${s.written}; differs from this</span>`) : '';
+  return `<div class="card sp" data-id="${s.id}">
+    <div class="head">${sw(s.color.replace('#', '').slice(0, 6) || '333')}<b>#${s.id} ${esc(s.brand)} ${esc(s.name)}<small>${esc(s.type)}${s.location ? ' · ' + esc(s.location) : ''}</small></b></div>
+    <div class="pick">${p ? `<span class="v">${p.m} · ${esc(mname)}</span><span class="v">${sw(cfg.colors[p.c] || '333')}${p.c} · #${esc(cfg.colors[p.c] || '?')}</span><span class="v">${p.v} · ${esc(vname)}</span>`
+       : '<span class="note">can\'t pick a tag yet: choose below</span>'}${t.delta_e != null && !s.pick ? `<small>ΔE ${t.delta_e}</small>` : ''}</div>
+    ${picks}
+    ${p ? `<div class="hex" data-copy><b>${bytes(p)}</b>${'00'.repeat(13)}</div>` : ''}
+    ${(s.pick ? [] : t.notes).map(n => `<div class="note">${esc(n)}</div>`).join('')}
+    <div class="row">${p ? `<button class="pri" data-act="copy">Copy hex</button><a class="btn" href="/tags/spool/${s.id}.mct?m=${p.m}&c=${p.c}&v=${p.v}" download>.mct</a>` : ''}
+      <button data-act="edit">${open.has(s.id) ? 'Done' : 'Change'}</button>${p ? '<button data-act="mark">Mark written</button>' : ''} ${status}</div></div>`;
+}
+function render() {
+  const list = visible();
+  $('#count').textContent = `${list.length} spool${list.length === 1 ? '' : 's'}` +
+    (filter === 'todo' ? ' not yet written' : filter === 'warn' ? ' to check' : '');
+  $('#list').innerHTML = list.slice(0, shown).map(card).join('') || '<p class="hint">Nothing here.</p>';
+  $('#more').hidden = list.length <= shown;
+}
+async function load() {
+  const r = await api('/api/tags');
+  cfg = r.cfg;
+  $('#cfgState').textContent = cfg ? `List loaded: ${Object.keys(cfg.materials).length} materials, ${Object.keys(cfg.colors).length} colors, ${Object.keys(cfg.vendors).length} vendors`
+                                   : 'No filament list yet: upload officiall_filas_list.cfg';
+  $('#cfgBtn').className = cfg ? '' : 'pri';
+  $('#main').hidden = !cfg;
+  spools = r.spools.map(s => ({...s, find: `#${s.id} ${s.brand} ${s.type} ${s.name} ${s.location}`.toLowerCase()}));
+  render();
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+  const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; document.body.append(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) {} ta.remove(); return ok;
+}
+$('#cfgBtn').onclick = () => $('#cfgFile').click();
+$('#cfgFile').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  $('#cfgMsg').className = 'msg'; $('#cfgMsg').textContent = 'Uploading…';
+  try { const r = await api('/api/tags/cfg', {method: 'POST', body: await f.text()});
+    $('#cfgMsg').textContent = `Loaded ${r.materials} materials, ${r.colors} colors and ${r.vendors} vendors.`; await load();
+  } catch (err) { $('#cfgMsg').className = 'msg bad'; $('#cfgMsg').textContent = err.message; }
+  e.target.value = '';
+};
+$('#q').oninput = () => { shown = PAGE; render(); };
+$('#filter').onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; filter = b.dataset.f; shown = PAGE;
+  document.querySelectorAll('#filter button').forEach(x => x.setAttribute('aria-pressed', x === b)); render(); };
+$('#more').onclick = () => { shown += PAGE; render(); };
+$('#list').onclick = async e => {
+  const b = e.target.closest('[data-act]'), box = e.target.closest('.sp'); if (!box) return;
+  const s = spools.find(x => x.id === +box.dataset.id);
+  if (!b) { if (e.target.closest('[data-copy]')) { await copy(line(cur(s))); } return; }
+  if (b.dataset.act === 'edit') { open.has(s.id) ? open.delete(s.id) : open.add(s.id); render(); }
+  if (b.dataset.act === 'copy') { b.textContent = (await copy(line(cur(s)))) ? 'Copied ✓' : 'Copy failed'; setTimeout(() => b.textContent = 'Copy hex', 1500); }
+  if (b.dataset.act === 'mark') { const p = cur(s); b.disabled = true;
+    try { const r = await api(`/api/tags/${s.id}/written`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({material: p.m, color: p.c, vendor: p.v})}); s.written = r.written; render();
+    } catch (err) { b.disabled = false; alert(err.message); } }
+};
+$('#list').onchange = e => { const sel = e.target.closest('select[data-k]'); if (!sel) return;
+  const s = spools.find(x => x.id === +sel.closest('.sp').dataset.id), p = {...(cur(s) || {m: 1, c: 1, v: 0})};
+  p[sel.dataset.k] = +sel.value; s.pick = p; render(); };
+load().catch(err => { $('#cfgState').textContent = 'Could not load: ' + err.message; });
+</script>
+</body>
+</html>
