@@ -98,7 +98,7 @@ The numbers are positions in the printer's `officiall_filas_list.cfg` (`[filaN]`
    nearest of the palette's colors (CIEDE2000; a warning above 20 means it is a poor stand-in), and the vendor (by
    Spoolman's vendor name). **Change** opens pickers for all three.
 3. **Copy hex** and paste it in MIFARE Classic Tool (Write Block, block 4 of sector 1), or download a **.mct** dump
-   (a blank tag with block 4 set and factory trailers: use it only on tags that still have the factory keys, and leave block 0 alone).
+   (a blank tag with block 4 set and factory trailers; import it in MCT and write it. Tested: a tag written this way read back correctly on a BoxRFID reader. Use it only on tags that still have the factory keys, and leave block 0 alone).
 4. **Mark written** stores the bytes in the spool's Spoolman extra field `qidi_tag`. Spools whose bytes changed since show up under **Check**.
 
 Chrome's Web NFC can't read or write MIFARE Classic, so the tag itself is written from an Android app. QIDI's tag
