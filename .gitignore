@@ -1,3 +1,6 @@
 __pycache__/
 .pytest_cache/
 .env
+android/.gradle/
+android/**/build/
+android/local.properties

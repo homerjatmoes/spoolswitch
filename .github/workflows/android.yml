@@ -1,0 +1,42 @@
+name: Android app
+
+# Builds the SpoolSwitch Tag Writer APK (android/) and publishes it as the "android-latest" release,
+# so it can be downloaded and installed from the phone's browser.
+on:
+  push:
+    branches: [main, qidi-tags]
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SpoolSwitch-Tag-Writer
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk SpoolSwitch-Tag-Writer.apk
+          gh release delete android-latest --cleanup-tag --yes || true
+          gh release create android-latest SpoolSwitch-Tag-Writer.apk \
+            --title "SpoolSwitch Tag Writer (latest build)" \
+            --notes "Debug build of android/ at ${GITHUB_SHA::7}. Download on the phone and install (allow installs from your browser)." \
+            --prerelease --target "$GITHUB_SHA"

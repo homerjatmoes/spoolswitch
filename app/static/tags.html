@@ -80,6 +80,8 @@ async function api(path, opts) {
   return j;
 }
 let cfg = null, spools = [], filter = 'todo', shown = 40, open = new Set();
+let writing = null, wmsg = '';          // the spool being written by the Android app, and what the app last said
+const inApp = () => !!(window.Android && window.Android.writeTag);
 const PAGE = 40;
 
 // What a spool's tag currently says: the suggestion unless the user changed a picker on this page.
@@ -115,7 +117,8 @@ function card(s) {
     ${picks}
     ${p ? `<div class="hex" data-copy><b>${bytes(p)}</b>${'00'.repeat(13)}</div>` : ''}
     ${(s.pick ? [] : t.notes).map(n => `<div class="note">${esc(n)}</div>`).join('')}
-    <div class="row">${p ? `<button class="pri" data-act="copy">Copy hex</button><a class="btn" href="/tags/spool/${s.id}.mct?m=${p.m}&c=${p.c}&v=${p.v}" download>.mct</a>` : ''}
+    ${writing === s.id ? `<div class="msg"><b>${esc(wmsg)}</b></div>` : ''}
+    <div class="row">${p && inApp() ? (writing === s.id ? '<button data-act="cancel">Cancel</button>' : '<button class="pri" data-act="write">Write tag</button>') : ''}${p ? `<button${inApp() ? '' : ' class="pri"'} data-act="copy">Copy hex</button><a class="btn" href="/tags/spool/${s.id}.mct?m=${p.m}&c=${p.c}&v=${p.v}" download>.mct</a>` : ''}
       <button data-act="edit">${open.has(s.id) ? 'Done' : 'Change'}</button>${p ? '<button data-act="mark">Mark written</button>' : ''} ${status}</div></div>`;
 }
 function render() {
@@ -157,6 +160,8 @@ $('#list').onclick = async e => {
   const b = e.target.closest('[data-act]'), box = e.target.closest('.sp'); if (!box) return;
   const s = spools.find(x => x.id === +box.dataset.id);
   if (!b) { if (e.target.closest('[data-copy]')) { await copy(line(cur(s))); } return; }
+  if (b.dataset.act === 'write') { writing = s.id; wmsg = 'Starting…'; window.Android.writeTag(line(cur(s))); render(); }
+  if (b.dataset.act === 'cancel') { window.Android.cancel(); writing = null; render(); }
   if (b.dataset.act === 'edit') { open.has(s.id) ? open.delete(s.id) : open.add(s.id); render(); }
   if (b.dataset.act === 'copy') { b.textContent = (await copy(line(cur(s)))) ? 'Copied ✓' : 'Copy failed'; setTimeout(() => b.textContent = 'Copy hex', 1500); }
   if (b.dataset.act === 'mark') { const p = cur(s); b.disabled = true;
@@ -167,6 +172,19 @@ $('#list').onclick = async e => {
 $('#list').onchange = e => { const sel = e.target.closest('select[data-k]'); if (!sel) return;
   const s = spools.find(x => x.id === +sel.closest('.sp').dataset.id), p = {...(cur(s) || {m: 1, c: 1, v: 0})};
   p[sel.dataset.k] = +sel.value; s.pick = p; render(); };
+// The Android app calls this while a write is waiting: state is waiting, ok, error or info.
+window.onTagStatus = async (state, msg) => {
+  if (writing === null) return;
+  const s = spools.find(x => x.id === writing), p = s && cur(s);
+  wmsg = msg;
+  if (state === 'ok' && p) {
+    try { const r = await api(`/api/tags/${s.id}/written`, {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({material: p.m, color: p.c, vendor: p.v})}); s.written = r.written; }
+    catch (err) { alert('Written to the tag, but Spoolman could not be updated: ' + err.message); }
+    writing = null;
+  }
+  render();
+};
 load().catch(err => { $('#cfgState').textContent = 'Could not load: ' + err.message; });
 </script>
 </body>

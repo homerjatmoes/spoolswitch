@@ -105,6 +105,21 @@ Chrome's Web NFC can't read or write MIFARE Classic, so the tag itself is writte
 spec lists materials 1-50; materials past that (anything you added to the list) are flagged because the printer may reject them.
 The stock firmware also shows every vendor as QIDI unless its `box_rfid` module is patched.
 
+### Android app: write tags in one tap
+
+`android/` is a small Android app: SpoolSwitch in a WebView, plus one native function for the Tags page. Inside the app
+each spool gets a **Write tag** button: tap it, hold the tag to the back of the phone, and it writes block 4, reads it back to
+check, and marks the spool as written in Spoolman. Nothing to export, import or search for. Outside the app (Chrome) the
+button isn't there and **Copy hex** / **.mct** work as before.
+
+- It writes only block 4 of sector 1, never a sector trailer, and only on tags whose keys are the factory ones (`FF..` or
+  QIDI's `D3F7..`). The phone's NFC chip must support MIFARE Classic (MIFARE Classic Tool working on it means it does).
+- The camera works in the app too, so slot and spool scanning work there as well.
+- **Get it:** GitHub builds it (`.github/workflows/android.yml`) and publishes the APK as the `android-latest`
+  release. Open the repo's Releases page on the phone, download `SpoolSwitch-Tag-Writer.apk`, install it (Android asks to
+  allow installs from the browser; it is a debug-signed build, so Play Protect may warn). First launch asks for your SpoolSwitch address; **Change address** in the menu changes it.
+- Rebuilding: any push touching `android/` runs the workflow; **Actions > Android app > Run workflow** does it by hand.
+
 ## 3DFP sync
 
 <img src="docs/phone-sync.png" width="300" alt="3DFP sync tab: status, collapsible activity log, slot mapping">
