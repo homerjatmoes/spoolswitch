@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, labels, spool_labels
+from . import __version__, labels, qidi_tags, spool_labels
 from .config import Settings, load_settings
 from .slots import SlotMap, build_assignments, parse_scan
 from .spoolman import Spoolman, extra_value, summarize
@@ -50,6 +50,12 @@ class LinkPair(BaseModel):
     spool_id: int
 
 
+class TagBytes(BaseModel):
+    material: int
+    color: int
+    vendor: int
+
+
 class LinkReq(BaseModel):
     pairs: list[LinkPair] = []
     create: list[str] = []
@@ -82,8 +88,9 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         sync.tdfp.on_quota = lambda q: sync.db.set("quota", q)
         switcher = Switcher(settings, slotmap, sm, watcher, History(db_path), on_moves=sync.push_moves)
         temps = Temps(sm, sync, settings.data_dir)
+        tags = qidi_tags.TagStore(settings.data_dir)
         logos = spool_labels.Logos(client, settings.data_dir / "logos")
-        state.update(temps=temps, logos=logos, client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
+        state.update(temps=temps, tags=tags, logos=logos, client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
         tasks = []
         if settings.watcher_enabled:
             tasks += [asyncio.create_task(watcher.run()), asyncio.create_task(sync.run())]
@@ -552,6 +559,66 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             return _pdf(labels.labels_pdf([_img(request, p, slot[1])]), f"SpoolSwitch-{p.slot_key(slot[1])}.pdf", download)
         headers = {"Content-Disposition": f'attachment; filename="SpoolSwitch-{p.slot_key(slot[1])}.png"'} if download else {}
         return Response(labels.label_thermal(url, p.label, p.labels()[slot[1]]), media_type="image/png", headers=headers)
+
+    # ---- QIDI Box tags ------------------------------------------------------------
+    @app.get("/tags")
+    async def tags_page():
+        return _page("tags.html")
+
+    @app.get("/api/tags")
+    async def api_tags():
+        """Every active spool with the three tag bytes suggested for it, plus the printer's list for the pickers."""
+        table = state["tags"].table()
+        if table is None:
+            return {"cfg": None, "spools": []}
+        spools = await _spools()
+        links = _link_codes(spools)
+        rows = []
+        for s in sorted(spools, key=lambda s: -s["id"]):
+            t = state["sync"].db.cache_get(links[s["id"]]) if s["id"] in links else None
+            tag = qidi_tags.suggest(s, table, tdfp_color=(t or {}).get("color") or "")
+            lb = _spool_label(s, links)
+            rows.append({**summarize(s), "brand": lb["brand"], "type": lb["material"], "name": lb["name"],
+                         "written": (extra_value(s, qidi_tags.EXTRA_KEY) or "").upper(), "tag": tag})
+        return {"cfg": {"materials": table.materials, "colors": table.colors, "vendors": table.vendors,
+                        "stock_max": qidi_tags.STOCK_MAX_MATERIAL}, "spools": rows}
+
+    @app.post("/api/tags/cfg")
+    async def api_tags_cfg(request: Request):
+        """Upload officiall_filas_list.cfg as the request body (plain text)."""
+        raw = await request.body()
+        if len(raw) > 200_000:
+            raise HTTPException(413, "that file is too big for a filament list")
+        try:
+            table = state["tags"].save(raw.decode("utf-8", errors="replace"))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        log.info("QIDI list loaded: %d materials, %d colors, %d vendors", len(table.materials), len(table.colors), len(table.vendors))
+        return {"materials": len(table.materials), "colors": len(table.colors), "vendors": len(table.vendors)}
+
+    def _bytes(material: int, color: int, vendor: int) -> str:
+        try:
+            return qidi_tags.tag_hex(material, color, vendor)[:6]
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.get("/tags/spool/{spool_id}.mct")
+    async def tags_mct(spool_id: int, m: int, c: int, v: int):
+        """MIFARE Classic Tool dump of a blank tag with this spool's three bytes in block 4."""
+        _bytes(m, c, v)
+        return Response(qidi_tags.mct_dump(m, c, v), media_type="text/plain", headers={
+            "Content-Disposition": f'attachment; filename="spool-{spool_id}-{m:02X}{c:02X}{v:02X}.mct"'})
+
+    @app.post("/api/tags/{spool_id}/written")
+    async def api_tags_written(spool_id: int, body: TagBytes):
+        """Remember in Spoolman (extra field qidi_tag) which bytes were written to a spool's tag."""
+        value = _bytes(body.material, body.color, body.vendor)
+        try:
+            await state["sm"].ensure_text_field(qidi_tags.EXTRA_KEY, "QIDI tag")
+            await state["sm"].set_extra_text(spool_id, qidi_tags.EXTRA_KEY, value)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman: {error_text(exc)}")
+        return {"written": value}
 
     # ---- UI -----------------------------------------------------------------------
     @app.get("/favicon.ico")

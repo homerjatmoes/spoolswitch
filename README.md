@@ -50,7 +50,7 @@ No login: keep it LAN-only or behind your proxy's auth.
 
 <sub>Screenshots from the app running against its test data (`python -m tests.devserver`).</sub>
 
-- Every page has the same header: tabs for **Slots** (switching), **3DFP sync**, **Slot labels** and **Spool labels**, the app
+- Every page has the same header: tabs for **Slots** (switching), **3DFP sync**, **Slot labels**, **Spool labels** and **Tags**, the app
   version, and, with a 3DFP key set, this month's API requests left (see below).
 - On a phone, use "Add to Home Screen" to get the SpoolSwitch icon and a full-screen app.
 - Scan the slot label (or tap the slot), then scan the spool (Spoolman QR `web+spoolman:s-<id>`, or its 3DFP label) or pick it from the list. Order doesn't matter; it applies as soon as both are known and offers Undo.
@@ -85,6 +85,25 @@ for one PDF with a label per page, or a ZIP of `.aml` files.
   and the filaments are first saved to `<data>/backups/`.
 - **Missing costs:** gives every active spool without a price (its own or its filament's) the `DEFAULT_SPOOL_PRICE`,
   20 unless set otherwise. New spools created from 3DFP get it too. Leave the setting empty to turn this off.
+
+## QIDI Box tags
+
+The **Tags** tab works out what a QIDI Box RFID tag should hold for each spool, so the box and Orca can show the right
+material, color and vendor. A QIDI tag is a MIFARE Classic 1K; block 4 (sector 1, block 0) holds three bytes:
+material number, color number, vendor number, then zeros (`02 07 02 00...` is material 2, color 7, vendor 2).
+The numbers are positions in the printer's `officiall_filas_list.cfg` (`[filaN]`, `[colordict]`, `[vendor_list]`).
+
+1. Upload your `officiall_filas_list.cfg` once on the tab (kept in `<data>/qidi/`). Use the same file that is on the printers; upload it again if you change it.
+2. Each spool shows the suggested material (from Spoolman's material and name: "PLA" + "Matte ..." is `PLA Matte`), the
+   nearest of the palette's colors (CIEDE2000; a warning above 20 means it is a poor stand-in), and the vendor (by
+   Spoolman's vendor name). **Change** opens pickers for all three.
+3. **Copy hex** and paste it in MIFARE Classic Tool (Write Block, block 4 of sector 1), or download a **.mct** dump
+   (a blank tag with block 4 set and factory trailers: use it only on tags that still have the factory keys, and leave block 0 alone).
+4. **Mark written** stores the bytes in the spool's Spoolman extra field `qidi_tag`. Spools whose bytes changed since show up under **Check**.
+
+Chrome's Web NFC can't read or write MIFARE Classic, so the tag itself is written from an Android app. QIDI's tag
+spec lists materials 1-50; materials past that (anything you added to the list) are flagged because the printer may reject them.
+The stock firmware also shows every vendor as QIDI unless its `box_rfid` module is patched.
 
 ## 3DFP sync
 
