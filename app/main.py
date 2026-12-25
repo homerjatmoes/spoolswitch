@@ -606,7 +606,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     async def tags_mct(spool_id: int, m: int, c: int, v: int):
         """MIFARE Classic Tool dump of a blank tag with this spool's three bytes in block 4."""
         _bytes(m, c, v)
-        return Response(qidi_tags.mct_dump(m, c, v), media_type="text/plain", headers={
+        return Response(qidi_tags.mct_dump(m, c, v), media_type="application/octet-stream", headers={
             "Content-Disposition": f'attachment; filename="spool-{spool_id}-{m:02X}{c:02X}{v:02X}.mct"'})
 
     @app.post("/api/tags/{spool_id}/written")

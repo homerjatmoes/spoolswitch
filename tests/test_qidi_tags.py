@@ -183,6 +183,7 @@ def test_tags_mct_download(client):
     r = client.get("/tags/spool/7.mct?m=2&c=7&v=2")
     assert r.status_code == 200
     assert r.headers["content-disposition"] == 'attachment; filename="spool-7-020702.mct"'
+    assert r.headers["content-type"] == "application/octet-stream"          # text/plain makes Chrome save it as .mct.txt
     assert r.text == mct_dump(2, 7, 2) and "02070200000000000000000000000000" in r.text
     assert client.get("/tags/spool/7.mct?m=300&c=7&v=2").status_code == 400
 
