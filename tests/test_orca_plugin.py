@@ -63,3 +63,11 @@ def test_write_bundle_replaces_old_files(tmp_path):
     files = list((t / "filament").glob("*.json"))
     assert [f.name for f in files] == ["B (SS2).json"] and json.loads(files[0].read_text())["x"] == 1
     assert json.loads((t / "bundle_metadata.json").read_text())["id"] == "spoolswitch_slots"
+
+
+def test_should_auto():
+    assert sp.should_auto("NewProject", "", "Q2", None) and sp.should_auto("ProjectOpened", "", "Q2", "Q2")
+    assert sp.should_auto("PresetSelected", "printer", "Plus 5", "Q2")
+    assert not sp.should_auto("PresetSelected", "printer", "Q2", "Q2")        # same printer picked again
+    assert not sp.should_auto("PresetSelected", "filament", "Q2", None)       # our own slot changes
+    assert not sp.should_auto("PresetSaved", "new", "Q2", None)

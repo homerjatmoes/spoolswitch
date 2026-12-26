@@ -6,7 +6,7 @@
 # name = "SpoolSwitch Slots"
 # description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
 # author = "homerjatmoes"
-# version = "0.1.0"
+# version = "0.2.0"
 # ///
 """SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
 
@@ -25,6 +25,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,6 +37,9 @@ SPOOLSWITCH_URL = os.environ.get("SPOOLSWITCH_URL", "https://spoolswitch.snpp.cc
 # Only needed if matching by address and name picks the wrong printer: part of the OrcaSlicer printer preset
 # name -> SpoolSwitch alias, e.g. {"SPARKX i7": "Den"}.
 PRINTER_MAP: dict[str, str] = {}
+# Run by itself when a project is started or opened and when you switch printer presets (every slot is
+# replaced; pick your colors afterwards). The manual Plugins > Run action always works.
+AUTO_RUN = True
 # -------------------------------------------------------------------------------------------------------------
 
 BUNDLE = "spoolswitch_slots"
@@ -175,7 +180,7 @@ def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
         if old.name not in keep:
             old.unlink()
     with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.1.0"}, handle, indent=2)
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.2.0"}, handle, indent=2)
     return target
 
 
@@ -298,6 +303,31 @@ def run() -> str:
     return text + ". A slot's color follows its preset once you re-pick it in the dropdown if it didn't change."
 
 
+_auto = {"lock": threading.Lock(), "last": 0.0, "printer": None}
+AUTO_DELAY = 2.0     # seconds: lets OrcaSlicer finish building the plate before slots are assigned
+AUTO_MIN_GAP = 5.0   # seconds between automatic runs
+
+
+def should_auto(event_name: str, msg: str, printer: str, last_printer: str | None) -> bool:
+    """Whether a lifecycle event should start an automatic load."""
+    if event_name in ("NewProject", "ProjectOpened"):
+        return True
+    return event_name == "PresetSelected" and msg == "printer" and printer != last_printer
+
+
+def _auto_run() -> None:
+    if not _auto["lock"].acquire(blocking=False):
+        return
+    try:
+        time.sleep(AUTO_DELAY)
+        run()
+    except Exception:
+        pass  # silent: the manual Run action shows errors
+    finally:
+        _auto["last"] = time.monotonic()
+        _auto["lock"].release()
+
+
 if orca is not None:
     _EVENTS = ("PresetSelected", "PresetSaved", "ProjectOpened", "NewProject")
 
@@ -310,8 +340,18 @@ if orca is not None:
         def on_lifecycle_event(self, event, ctx):
             # Arrives on the UI thread, where presets may be read; execute() runs on a worker thread.
             events = getattr(orca, "LifecycleEvent", None)
-            if any(event == getattr(events, name, None) for name in _EVENTS):
-                take_snapshot()
+            name = next((n for n in _EVENTS if event == getattr(events, n, None)), None)
+            if not name:
+                return
+            snap = take_snapshot()
+            if not (AUTO_RUN and snap):
+                return
+            printer = snap.get("printer")
+            fire = should_auto(name, str(getattr(ctx, "msg", "") or ""), printer, _auto["printer"])
+            if name == "PresetSelected" and getattr(ctx, "msg", "") == "printer":
+                _auto["printer"] = printer
+            if fire and time.monotonic() - _auto["last"] > AUTO_MIN_GAP and not _auto["lock"].locked():
+                threading.Thread(target=_auto_run, daemon=True).start()
 
         def execute(self):
             try:
@@ -327,7 +367,8 @@ if orca is not None:
             if request and root:
                 try:
                     origin = urllib.parse.urlsplit(SPOOLSWITCH_URL)
-                    request(fs_readwrite=[str(root / "user")], network_http=[f"{origin.scheme}://{origin.netloc}"])
+                    request(fs_readwrite=[str(root / "user")], network_http=[f"{origin.scheme}://{origin.netloc}"],
+                            threading=True)
                 except Exception:
                     pass  # OrcaSlicer then asks on first use
             orca.register_capability(LoadSlots)

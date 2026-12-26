@@ -198,3 +198,5 @@ catches up after the reset.
 Run **Plugins > Run > SpoolSwitch Slots: Load printer slots**. It reads `GET /api/orca/slots` (what Spoolman Locations say is in each slot), writes one filament preset per loaded spool (`<Brand> <Name> (SS<id>)`, color, temperatures, vendor from Spoolman) into a local bundle `spoolswitch_slots`, reloads it, and assigns the presets to the plate's filament slots for the selected printer. The printer is matched by its Moonraker address, then by name.
 
 Limits: the plate must already have as many filament slots as the printer (OrcaSlicer's plugin API can't add slots or set a slot's color; the color comes from the preset). Usage accounting stays with Moonraker/Spoolman: the plugin never books usage.
+
+Automatic run (plugin v0.2.0): with `AUTO_RUN = True` (top of the file) the plugin loads the slots by itself when you start or open a project and when you switch to a different printer preset, replacing every slot. Set it to `False` for manual runs only.
