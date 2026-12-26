@@ -6,7 +6,7 @@
 # name = "SpoolSwitch Slots"
 # description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
 # author = "homerjatmoes"
-# version = "0.2.0"
+# version = "0.2.1"
 # ///
 """SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
 
@@ -122,9 +122,9 @@ def build_preset(slot: dict, parent: str) -> dict:
         preset["nozzle_temperature"] = [_fmt(nozzle)]
         preset["nozzle_temperature_initial_layer"] = [_fmt(nozzle)]
     if bed:
+        # Smooth and textured PEI only. Cool and engineering plates keep the base preset's values.
         for key in ("hot_plate_temp", "hot_plate_temp_initial_layer", "textured_plate_temp",
-                    "textured_plate_temp_initial_layer", "cool_plate_temp", "cool_plate_temp_initial_layer",
-                    "eng_plate_temp", "eng_plate_temp_initial_layer"):
+                    "textured_plate_temp_initial_layer"):
             preset[key] = [_fmt(bed)]
     for key, field in (("filament_density", "density"), ("filament_diameter", "diameter")):
         v = _num(slot.get(field))
@@ -180,7 +180,7 @@ def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
         if old.name not in keep:
             old.unlink()
     with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.2.0"}, handle, indent=2)
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.2.1"}, handle, indent=2)
     return target
 
 

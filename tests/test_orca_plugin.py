@@ -37,6 +37,7 @@ def test_preset_name_and_content():
     p = sp.build_preset(s, "Generic PLA @Q2")
     assert p["inherits"] == "Generic PLA @Q2" and p["filament_colour"] == ["#FE98FE"] and p["filament_vendor"] == ["Polymaker"]
     assert p["nozzle_temperature"] == ["220"] and p["hot_plate_temp"] == ["60"] and p["filament_density"] == ["1.24"]
+    assert "cool_plate_temp" not in p and "eng_plate_temp" not in p and p["textured_plate_temp"] == ["60"]
     assert p["compatible_printers"] == [] and p["compatible_printers_condition"] == ""
     no_color = sp.build_preset(PRINTERS[0]["slots"][3], "Generic ABS @Q2")
     assert no_color["filament_colour"] == ["#808080"] and "nozzle_temperature" not in no_color
