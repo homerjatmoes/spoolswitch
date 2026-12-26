@@ -201,6 +201,38 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         out.sort(key=lambda i: i["id"])
         return {"source": "spoolswitch", "version": 1, "spools": out}
 
+    @app.get("/api/orca/slots")
+    async def api_orca_slots():
+        """What is loaded in each printer's slots, for the OrcaSlicer plugin: per printer an ordered list of
+        slots (empty ones too) with the spool's color, material and temperatures. Read-only."""
+        spools = await _spools()
+        by_id = {s["id"]: s for s in spools}
+        asg = build_assignments(spools, state["slotmap"])
+        printers = []
+        for p in settings.printers:
+            slots = []
+            for i, label in enumerate(p.labels()):
+                sid = asg.mapping.get((p.name, i))
+                s = by_id.get(sid) if sid is not None else None
+                item = {"slot": i, "label": label, "spool_id": sid, "conflict": asg.conflicts.get((p.name, i), [])}
+                if s:
+                    f = s.get("filament") or {}
+                    rem = s.get("remaining_weight")
+                    item.update({
+                        "brand": ((f.get("vendor") or {}).get("name") or "").strip(),
+                        "material": (f.get("material") or "").strip(),
+                        "name": (f.get("name") or "").strip(),
+                        "colors": spool_colors(s),
+                        "nozzle_temp": f.get("settings_extruder_temp"),
+                        "bed_temp": f.get("settings_bed_temp"),
+                        "density": f.get("density"),
+                        "diameter": f.get("diameter"),
+                        "remaining_g": round(rem) if rem is not None else None,
+                    })
+                slots.append(item)
+            printers.append({"name": p.name, "alias": p.alias, "host": p.host, "slots": slots})
+        return {"source": "spoolswitch", "version": 1, "printers": printers}
+
     @app.post("/api/resolve")
     async def api_resolve(req: ScanReq):
         res = parse_scan(req.text, state["slotmap"])

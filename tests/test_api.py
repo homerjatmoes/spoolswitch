@@ -187,3 +187,13 @@ def test_pages_load_nav_for_this_version(client):
         r = client.get(path)
         assert r.status_code == 200 and f"/static/nav.js?v={__version__}" in r.text and "nav.js?v=2" not in r.text, path
         assert r.headers.get("cache-control") == "no-cache", path
+
+
+def test_orca_slots(client):
+    r = client.get("/api/orca/slots").json()
+    assert r["source"] == "spoolswitch" and r["version"] == 1
+    q2 = next(p for p in r["printers"] if p["alias"] == "Q2")
+    assert [s["slot"] for s in q2["slots"]] == [0, 1, 2, 3]
+    first = q2["slots"][0]
+    assert first["spool_id"] == 1 and first["colors"][0].startswith("#") and first["material"] and first["brand"]
+    assert any(s["spool_id"] is None and "colors" not in s for s in q2["slots"] + [x for p in r["printers"] for x in p["slots"]])
