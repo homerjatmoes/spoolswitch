@@ -2,7 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("spoolswitch_slots", Path(__file__).parent.parent / "orca-plugin" / "spoolswitch_slots.py")
+spec = importlib.util.spec_from_file_location("spoolswitch_slots", Path(__file__).parent.parent / "orcaslicer-plugins" / "spoolswitch_slots.py")
 sp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sp)
 
