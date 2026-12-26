@@ -1,0 +1,333 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+#
+# [tool.orcaslicer.plugin]
+# name = "SpoolSwitch Slots"
+# description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
+# author = "homerjatmoes"
+# version = "0.1.0"
+# ///
+"""SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
+
+Plugins > Run > "SpoolSwitch Slots: Load printer slots":
+  1. asks SpoolSwitch (GET /api/orca/slots) which spool sits in each slot of each printer,
+  2. writes one filament preset per loaded spool (color, temperatures, vendor from Spoolman) into a local
+     preset bundle called "spoolswitch_slots" and reloads it,
+  3. puts those presets into the plate's filament slots for the printer that is selected in OrcaSlicer.
+
+The printer is matched by its Moonraker address (the preset's print_host against `host` in SpoolSwitch's
+config), then by name. Edit the two settings just below to suit.
+Usage accounting stays with Moonraker's own Spoolman support: this plugin never books usage.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+# ---- settings: edit these ----------------------------------------------------------------------------------
+SPOOLSWITCH_URL = os.environ.get("SPOOLSWITCH_URL", "https://spoolswitch.snpp.cc")
+# Only needed if matching by address and name picks the wrong printer: part of the OrcaSlicer printer preset
+# name -> SpoolSwitch alias, e.g. {"SPARKX i7": "Den"}.
+PRINTER_MAP: dict[str, str] = {}
+# -------------------------------------------------------------------------------------------------------------
+
+BUNDLE = "spoolswitch_slots"
+PREFIX = f"_local/{BUNDLE}/"
+TIMEOUT = 8.0
+
+
+# ---- pure logic (no OrcaSlicer needed; tested outside it) -------------------------------------------------------
+
+def norm(text: object) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+def host_of(value: object) -> str:
+    """The bare host of a print_host / SpoolSwitch host value ('192.168.2.170:7125', 'http://q2.lan/')."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "//" not in text:
+        text = "//" + text
+    return (urllib.parse.urlsplit(text).hostname or "").lower()
+
+
+def match_printer(printers: list[dict], preset_name: str, print_host: str, mapping: dict | None = None) -> dict | None:
+    """The SpoolSwitch printer for the selected OrcaSlicer printer, or None when none or several fit."""
+    host = host_of(print_host)
+    if host:
+        hit = [p for p in printers if host_of(p.get("host")) == host]
+        if len(hit) == 1:
+            return hit[0]
+    name = norm(preset_name)
+    for part, alias in (mapping or {}).items():
+        if norm(part) and norm(part) in name:
+            hit = [p for p in printers if norm(p.get("alias")) == norm(alias) or norm(p.get("name")) == norm(alias)]
+            if len(hit) == 1:
+                return hit[0]
+    hit = [p for p in printers if any(n and (n in name) for n in (norm(p.get("alias")), norm(p.get("name"))))]
+    return hit[0] if len(hit) == 1 else None
+
+
+def spool_label(slot: dict) -> str:
+    return " ".join(x for x in (slot.get("brand"), slot.get("name") or slot.get("material")) if x).strip() or "Spool"
+
+
+def preset_name(slot: dict) -> str:
+    """Stable per spool, so a re-run updates the same preset: '<Brand> <Name> (SS12)'."""
+    clean = re.sub(r'[\\/:*?"<>|]+', " ", spool_label(slot))
+    clean = re.sub(r"\s+", " ", clean).strip()
+    return f"{clean} (SS{slot['spool_id']})"
+
+
+def _num(value: object) -> float | None:
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+def _fmt(v: float) -> str:
+    return str(int(v)) if float(v).is_integer() else str(round(v, 3))
+
+
+def build_preset(slot: dict, parent: str) -> dict:
+    """The preset JSON for one loaded spool. Values are lists of strings, as OrcaSlicer stores them."""
+    name = preset_name(slot)
+    colors = slot.get("colors") or []
+    colour = "#" + colors[0].lstrip("#")[:6] if colors else "#808080"
+    preset = {
+        "type": "filament", "name": name, "from": "User", "instantiation": "true", "inherits": parent,
+        "version": "1.0.0",
+        # Empty means every printer: the same spool preset serves whichever printer the plate uses.
+        "compatible_printers": [], "compatible_printers_condition": "",
+        "filament_settings_id": [name], "default_filament_colour": [colour], "filament_colour": [colour],
+    }
+    if slot.get("brand"):
+        preset["filament_vendor"] = [slot["brand"]]
+    nozzle, bed = _num(slot.get("nozzle_temp")), _num(slot.get("bed_temp"))
+    if nozzle:
+        preset["nozzle_temperature"] = [_fmt(nozzle)]
+        preset["nozzle_temperature_initial_layer"] = [_fmt(nozzle)]
+    if bed:
+        for key in ("hot_plate_temp", "hot_plate_temp_initial_layer", "textured_plate_temp",
+                    "textured_plate_temp_initial_layer", "cool_plate_temp", "cool_plate_temp_initial_layer",
+                    "eng_plate_temp", "eng_plate_temp_initial_layer"):
+            preset[key] = [_fmt(bed)]
+    for key, field in (("filament_density", "density"), ("filament_diameter", "diameter")):
+        v = _num(slot.get(field))
+        if v:
+            preset[key] = [_fmt(v)]
+    return preset
+
+
+def pick_parent(material: str, candidates: list[dict]) -> str | None:
+    """A system filament preset of this material for the parent. candidates: {name, type, compatible}.
+    Prefers one compatible with the selected printer, then a 'Generic' one."""
+    want = norm(material)
+    pool = [c for c in candidates if norm(c.get("type")) == want] or \
+           [c for c in candidates if want and norm(c.get("type")).startswith(want)]
+    if not pool:
+        return None
+    pool.sort(key=lambda c: (not c.get("compatible"), "generic" not in c["name"].lower(), len(c["name"])))
+    return pool[0]["name"]
+
+
+def plan_slots(printer: dict, plate_slots: int, candidates: list[dict]) -> tuple[list[tuple[int, dict, str]], list[str]]:
+    """[(plate slot 1-based, spool slot, parent preset)] and notes about what could not be placed."""
+    plan, notes = [], []
+    for s in printer.get("slots", []):
+        n = s["slot"] + 1
+        if s.get("spool_id") is None:
+            if s.get("conflict"):
+                notes.append(f"slot {s.get('label', n)}: several spools claim it {s['conflict']}")
+            continue
+        if n > plate_slots:
+            notes.append(f"slot {s.get('label', n)}: the plate has only {plate_slots} filament slot(s)")
+            continue
+        parent = pick_parent(s.get("material", ""), candidates)
+        if not parent:
+            notes.append(f"slot {s.get('label', n)}: no system preset for material {s.get('material') or '?'}")
+            continue
+        plan.append((n, s, parent))
+    return plan, notes
+
+
+def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
+    """Make <root>/user/<folder>/_local/spoolswitch_slots hold exactly these presets (by name)."""
+    target = root / "user" / folder / "_local" / BUNDLE
+    filament = target / "filament"
+    filament.mkdir(parents=True, exist_ok=True)
+    keep = set()
+    for name, preset in presets.items():
+        file = filament / (re.sub(r'[\\/:*?"<>|]+', "_", name) + ".json")
+        keep.add(file.name)
+        with open(file, "w", encoding="utf-8") as handle:
+            json.dump(preset, handle, indent=2, ensure_ascii=False)
+    for old in filament.glob("*.json"):
+        if old.name not in keep:
+            old.unlink()
+    with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.1.0"}, handle, indent=2)
+    return target
+
+
+def fetch_slots(base: str = SPOOLSWITCH_URL) -> list[dict]:
+    req = urllib.request.Request(base.rstrip("/") + "/api/orca/slots", headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 (address is the user's own SpoolSwitch)
+        data = json.loads(resp.read().decode("utf-8"))
+    return data.get("printers") or []
+
+
+# ---- OrcaSlicer side --------------------------------------------------------------------------------------------
+
+try:
+    import orca  # provided by OrcaSlicer 2.5+
+except ImportError:  # running outside OrcaSlicer (tests)
+    orca = None
+
+_snap: dict = {}
+
+
+def _first(value: object) -> str:
+    if isinstance(value, (list, tuple)):
+        return str(value[0]) if value else ""
+    return str(value or "")
+
+
+def orca_root() -> Path | None:
+    """OrcaSlicer's data folder: the parent of orca_plugins that holds system/."""
+    for parent in Path(__file__).resolve().parents:
+        if parent.name == "orca_plugins":
+            return parent.parent if (parent.parent / "system").is_dir() else None
+    return None
+
+
+def account_folder(bundle, root: Path | None) -> str:
+    """The signed-in account's preset folder, read from where a user preset is stored; '' when unknown."""
+    if not root:
+        return ""
+    for coll in (bundle.filaments, bundle.prints, bundle.printers):
+        for i in range(coll.size()):
+            try:
+                parts = Path(coll.preset(i).file or "").relative_to(root / "user").parts
+            except ValueError:
+                continue
+            if len(parts) > 1:
+                return parts[0]
+    return ""
+
+
+def take_snapshot() -> dict | None:
+    """What the run needs from OrcaSlicer's presets. Must be called where presets may be read (the UI thread)."""
+    try:
+        bundle = orca.host.preset_bundle()
+        fil = bundle.filaments
+        cands = []
+        for i in range(fil.size()):
+            p = fil.preset(i)
+            if p.is_system and p.is_visible:
+                cands.append({"name": str(p.name), "type": _first(p.config_value("filament_type")),
+                              "compatible": bool(getattr(p, "is_compatible", True))})
+        _snap.update(
+            printer=str(getattr(bundle.printers.selected_preset(), "name", "") or ""),
+            host=str(bundle.full_config_value("print_host") or ""),
+            plate_slots=len(bundle.current_filament_preset_names()),
+            candidates=cands, folder=account_folder(bundle, orca_root()))
+        return _snap
+    except Exception:
+        return None
+
+
+def run() -> str:
+    snap = dict(_snap) or dict(take_snapshot() or {})
+    if not snap:
+        raise RuntimeError("OrcaSlicer's presets weren't read yet: pick a printer or filament once, then run again")
+    printers = fetch_slots()
+    printer = match_printer(printers, snap["printer"], snap["host"], PRINTER_MAP)
+    if printer is None:
+        raise RuntimeError(f"Could not tell which SpoolSwitch printer '{snap['printer']}' is "
+                           f"(SpoolSwitch has: {', '.join(p['alias'] for p in printers)}). Set PRINTER_MAP in the plugin.")
+    plan, notes = plan_slots(printer, snap["plate_slots"], snap["candidates"])
+
+    # One preset per spool loaded in ANY printer, so another printer's plate works too; presets for spools that
+    # left their slots are removed on the next run.
+    presets = {}
+    for p in printers:
+        for s in p.get("slots", []):
+            if s.get("spool_id") is None:
+                continue
+            parent = pick_parent(s.get("material", ""), snap["candidates"])
+            if parent:
+                presets[preset_name(s)] = build_preset(s, parent)
+    root = orca_root()
+    if not root:
+        raise RuntimeError("Could not find OrcaSlicer's data folder")
+    folders = [snap["folder"]] if snap.get("folder") else \
+        sorted(d.name for d in (root / "user").iterdir() if d.is_dir() and d.name != "default") + ["default"]
+    last = None
+    for folder in folders:
+        write_bundle(root, folder, presets)
+        try:
+            orca.host.preset.bundles.reload_local(BUNDLE)
+            break
+        except Exception as exc:  # not the signed-in account's folder: try the next
+            last = exc
+    else:
+        raise RuntimeError(f"OrcaSlicer did not take the presets: {last}")
+
+    done, failed = [], []
+    for n, s, _parent in plan:
+        try:
+            orca.host.preset.filament.begin_update(n, PREFIX + preset_name(s)).commit()
+            done.append(f"{n}: {spool_label(s)}")
+        except Exception as exc:
+            failed.append(f"slot {n} ({exc})")
+    text = f"{printer['name']}: loaded {len(done)} slot(s)" + (" - " + "; ".join(done) if done else "")
+    if failed:
+        text += ". Failed: " + "; ".join(failed)
+    if notes:
+        text += ". Skipped: " + "; ".join(notes)
+    return text + ". A slot's color follows its preset once you re-pick it in the dropdown if it didn't change."
+
+
+if orca is not None:
+    _EVENTS = ("PresetSelected", "PresetSaved", "ProjectOpened", "NewProject")
+
+    class LoadSlots(orca.script.ScriptPluginCapabilityBase):
+        """Plugins > Run: put the spools in the printer's slots into the plate's filament slots."""
+
+        def get_name(self):
+            return "SpoolSwitch Slots: Load printer slots"
+
+        def on_lifecycle_event(self, event, ctx):
+            # Arrives on the UI thread, where presets may be read; execute() runs on a worker thread.
+            events = getattr(orca, "LifecycleEvent", None)
+            if any(event == getattr(events, name, None) for name in _EVENTS):
+                take_snapshot()
+
+        def execute(self):
+            try:
+                return orca.ExecutionResult.success(run())
+            except Exception as exc:
+                return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, str(exc))
+
+    @orca.plugin
+    class SpoolSwitchSlots(orca.base):
+        def register_capabilities(self):
+            request = getattr(orca, "request_permissions", None)
+            root = orca_root()
+            if request and root:
+                try:
+                    origin = urllib.parse.urlsplit(SPOOLSWITCH_URL)
+                    request(fs_readwrite=[str(root / "user")], network_http=[f"{origin.scheme}://{origin.netloc}"])
+                except Exception:
+                    pass  # OrcaSlicer then asks on first use
+            orca.register_capability(LoadSlots)
