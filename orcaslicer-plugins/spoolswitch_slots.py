@@ -6,7 +6,7 @@
 # name = "SpoolSwitch Slots"
 # description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
 # author = "homerjatmoes"
-# version = "0.2.1"
+# version = "0.3.0"
 # ///
 """SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
 
@@ -17,13 +17,13 @@ Plugins > Run > "SpoolSwitch Slots: Load printer slots":
   3. puts those presets into the plate's filament slots for the printer that is selected in OrcaSlicer.
 
 The printer is matched by its Moonraker address (the preset's print_host against `host` in SpoolSwitch's
-config), then by name. Edit the two settings just below to suit.
+config), then by name. Settings (SpoolSwitch address etc.) are in OrcaSlicer: File > Plugins, select
+SpoolSwitch Slots, Config tab.
 Usage accounting stays with Moonraker's own Spoolman support: this plugin never books usage.
 """
 from __future__ import annotations
 
 import json
-import os
 import re
 import threading
 import time
@@ -32,14 +32,16 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-# ---- settings: edit these ----------------------------------------------------------------------------------
-SPOOLSWITCH_URL = os.environ.get("SPOOLSWITCH_URL", "https://spoolswitch.snpp.cc")
-# Only needed if matching by address and name picks the wrong printer: part of the OrcaSlicer printer preset
-# name -> SpoolSwitch alias, e.g. {"SPARKX i7": "Den"}.
-PRINTER_MAP: dict[str, str] = {}
-# Run by itself when a project is started or opened and when you switch printer presets (every slot is
-# replaced; pick your colors afterwards). The manual Plugins > Run action always works.
-AUTO_RUN = True
+# ---- settings: edited in OrcaSlicer (File > Plugins > SpoolSwitch Slots > Config) ----------------------------
+DEFAULT_CONFIG = {
+    "spoolswitch_url": "http://spoolswitch.local:8099",   # your SpoolSwitch address
+    # Only needed if matching by address and name picks the wrong printer: part of the OrcaSlicer printer
+    # preset name -> SpoolSwitch alias, e.g. {"SPARKX i7": "Den"}.
+    "printer_map": {},
+    # Run by itself when a project is started or opened and when you switch printer presets (every slot is
+    # replaced; pick your colors afterwards). The manual Plugins > Run action always works.
+    "auto_run": True,
+}
 # -------------------------------------------------------------------------------------------------------------
 
 BUNDLE = "spoolswitch_slots"
@@ -180,11 +182,28 @@ def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
         if old.name not in keep:
             old.unlink()
     with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.2.1"}, handle, indent=2)
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.3.0"}, handle, indent=2)
     return target
 
 
-def fetch_slots(base: str = SPOOLSWITCH_URL) -> list[dict]:
+def parse_config(text: object) -> dict:
+    """The saved config merged over the defaults; a bad or empty saved value gives the defaults."""
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        saved = json.loads(text) if isinstance(text, (str, bytes)) and text else {}
+    except ValueError:
+        saved = {}
+    if isinstance(saved, dict):
+        cfg.update({k: v for k, v in saved.items() if k in DEFAULT_CONFIG and v is not None})
+    if not isinstance(cfg["printer_map"], dict):
+        cfg["printer_map"] = {}
+    cfg["spoolswitch_url"] = str(cfg["spoolswitch_url"] or "").strip()
+    return cfg
+
+
+def fetch_slots(base: str) -> list[dict]:
+    if not base or base == DEFAULT_CONFIG["spoolswitch_url"]:
+        raise RuntimeError("Set the SpoolSwitch address: File > Plugins > SpoolSwitch Slots > Config > spoolswitch_url")
     req = urllib.request.Request(base.rstrip("/") + "/api/orca/slots", headers={"Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310 (address is the user's own SpoolSwitch)
         data = json.loads(resp.read().decode("utf-8"))
@@ -251,15 +270,15 @@ def take_snapshot() -> dict | None:
         return None
 
 
-def run() -> str:
+def run(cfg: dict) -> str:
     snap = dict(_snap) or dict(take_snapshot() or {})
     if not snap:
         raise RuntimeError("OrcaSlicer's presets weren't read yet: pick a printer or filament once, then run again")
-    printers = fetch_slots()
-    printer = match_printer(printers, snap["printer"], snap["host"], PRINTER_MAP)
+    printers = fetch_slots(cfg["spoolswitch_url"])
+    printer = match_printer(printers, snap["printer"], snap["host"], cfg["printer_map"])
     if printer is None:
         raise RuntimeError(f"Could not tell which SpoolSwitch printer '{snap['printer']}' is "
-                           f"(SpoolSwitch has: {', '.join(p['alias'] for p in printers)}). Set PRINTER_MAP in the plugin.")
+                           f"(SpoolSwitch has: {', '.join(p['alias'] for p in printers)}). Set printer_map in the plugin's Config.")
     plan, notes = plan_slots(printer, snap["plate_slots"], snap["candidates"])
 
     # One preset per spool loaded in ANY printer, so another printer's plate works too; presets for spools that
@@ -315,12 +334,12 @@ def should_auto(event_name: str, msg: str, printer: str, last_printer: str | Non
     return event_name == "PresetSelected" and msg == "printer" and printer != last_printer
 
 
-def _auto_run() -> None:
+def _auto_run(cfg: dict) -> None:
     if not _auto["lock"].acquire(blocking=False):
         return
     try:
         time.sleep(AUTO_DELAY)
-        run()
+        run(cfg)
     except Exception:
         pass  # silent: the manual Run action shows errors
     finally:
@@ -337,6 +356,15 @@ if orca is not None:
         def get_name(self):
             return "SpoolSwitch Slots: Load printer slots"
 
+        def get_default_config(self):
+            return dict(DEFAULT_CONFIG)
+
+        def _cfg(self) -> dict:
+            try:
+                return parse_config(self.get_config())
+            except Exception:
+                return parse_config("")
+
         def on_lifecycle_event(self, event, ctx):
             # Arrives on the UI thread, where presets may be read; execute() runs on a worker thread.
             events = getattr(orca, "LifecycleEvent", None)
@@ -344,18 +372,19 @@ if orca is not None:
             if not name:
                 return
             snap = take_snapshot()
-            if not (AUTO_RUN and snap):
+            cfg = self._cfg()
+            if not (cfg["auto_run"] and snap):
                 return
             printer = snap.get("printer")
             fire = should_auto(name, str(getattr(ctx, "msg", "") or ""), printer, _auto["printer"])
             if name == "PresetSelected" and getattr(ctx, "msg", "") == "printer":
                 _auto["printer"] = printer
             if fire and time.monotonic() - _auto["last"] > AUTO_MIN_GAP and not _auto["lock"].locked():
-                threading.Thread(target=_auto_run, daemon=True).start()
+                threading.Thread(target=_auto_run, args=(cfg,), daemon=True).start()
 
         def execute(self):
             try:
-                return orca.ExecutionResult.success(run())
+                return orca.ExecutionResult.success(run(self._cfg()))
             except Exception as exc:
                 return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, str(exc))
 
@@ -366,9 +395,8 @@ if orca is not None:
             root = orca_root()
             if request and root:
                 try:
-                    origin = urllib.parse.urlsplit(SPOOLSWITCH_URL)
-                    request(fs_readwrite=[str(root / "user")], network_http=[f"{origin.scheme}://{origin.netloc}"],
-                            threading=True)
+                    # The SpoolSwitch address is a setting, so OrcaSlicer asks about it on first use.
+                    request(fs_readwrite=[str(root / "user")], threading=True)
                 except Exception:
                     pass  # OrcaSlicer then asks on first use
             orca.register_capability(LoadSlots)

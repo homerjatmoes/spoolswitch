@@ -193,10 +193,10 @@ catches up after the reset.
 
 ## OrcaSlicer plugin: load your printer's slots
 
-`orcaslicer-plugins/spoolswitch_slots.py` is a single-file OrcaSlicer 2.5+ plugin. In OrcaSlicer: Plugins > Install local plugin, pick the file, tick Activate. Open it in an editor first and set `SPOOLSWITCH_URL` (and `PRINTER_MAP` only if two printers share a preset name).
+`orcaslicer-plugins/spoolswitch_slots.py` is a single-file OrcaSlicer 2.5+ plugin. In OrcaSlicer: Plugins > Install local plugin, pick the file, tick Activate. After installing, open File > Plugins, select SpoolSwitch Slots and set `spoolswitch_url` in its Config tab (plus `printer_map` only if two printers share a preset name, and `auto_run`). The setting is stored per computer.
 
 Run **Plugins > Run > SpoolSwitch Slots: Load printer slots**. It reads `GET /api/orca/slots` (what Spoolman Locations say is in each slot), writes one filament preset per loaded spool (`<Brand> <Name> (SS<id>)`, color, temperatures, vendor from Spoolman) into a local bundle `spoolswitch_slots`, reloads it, and assigns the presets to the plate's filament slots for the selected printer. The printer is matched by its Moonraker address, then by name.
 
 Limits: the plate must already have as many filament slots as the printer (OrcaSlicer's plugin API can't add slots or set a slot's color; the color comes from the preset). Usage accounting stays with Moonraker/Spoolman: the plugin never books usage.
 
-Automatic run (plugin v0.2.0+; v0.2.1 stops writing cool and engineering plate temperatures): with `AUTO_RUN = True` (top of the file) the plugin loads the slots by itself when you start or open a project and when you switch to a different printer preset, replacing every slot. Set it to `False` for manual runs only.
+Automatic run (plugin v0.2.0+; v0.2.1 stops writing cool and engineering plate temperatures): with `auto_run` true (the default, in the Config tab) the plugin loads the slots by itself when you start or open a project and when you switch to a different printer preset, replacing every slot. Set it to false for manual runs only.

@@ -72,3 +72,19 @@ def test_should_auto():
     assert not sp.should_auto("PresetSelected", "printer", "Q2", "Q2")        # same printer picked again
     assert not sp.should_auto("PresetSelected", "filament", "Q2", None)       # our own slot changes
     assert not sp.should_auto("PresetSaved", "new", "Q2", None)
+
+
+def test_parse_config_merges_over_defaults():
+    d = sp.DEFAULT_CONFIG
+    assert sp.parse_config("") == d and sp.parse_config("{}") == d and sp.parse_config("not json") == d
+    c = sp.parse_config('{"spoolswitch_url": " http://192.168.2.57:8099 ", "auto_run": false, "junk": 1}')
+    assert c["spoolswitch_url"] == "http://192.168.2.57:8099" and c["auto_run"] is False and "junk" not in c
+    assert sp.parse_config('{"printer_map": 5}')["printer_map"] == {}
+
+
+def test_fetch_slots_refuses_unset_address():
+    import pytest
+    with pytest.raises(RuntimeError, match="Set the SpoolSwitch address"):
+        sp.fetch_slots(sp.DEFAULT_CONFIG["spoolswitch_url"])
+    with pytest.raises(RuntimeError):
+        sp.fetch_slots("")
