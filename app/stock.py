@@ -37,8 +37,22 @@ SETTING_FIELDS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "orca_chamber": ("Chamber target", "integer", ("chamber_temperature",)),
     "orca_chamber_min": ("Chamber minimum", "integer", ("chamber_minimal_temperature",)),
     "orca_chamber_on": ("Chamber control on", "boolean", ("activate_chamber_temp_control",)),
+    "orca_fan_min": ("Fan, slowest", "integer", ("fan_min_speed",)),
+    "orca_fan_max": ("Fan, fastest", "integer", ("fan_max_speed",)),
+    "orca_fan_overhang": ("Fan, overhangs", "integer", ("overhang_fan_speed",)),
+    "orca_fan_side": ("Side fan", "integer", ("additional_cooling_fan_speed",)),
+    "orca_flow": ("Max flow", "float", ("filament_max_volumetric_speed",)),
 }
-LIMITS = {"nozzle": 400, "bed": 150, "chamber": 100}
+LIMITS = {"nozzle": 400, "bed": 150, "chamber": 100, "fan": 100, "flow": 60}
+# Fans with a speed of their own, which would still run with "Fan, fastest" at 0.
+OTHER_FANS = ("overhang_fan_speed", "internal_bridge_fan_speed", "support_material_interface_fan_speed", "ironing_fan_speed",
+              "additional_cooling_fan_speed")
+
+
+def unit(field: str) -> str | None:
+    if SETTING_FIELDS[field][1] == "boolean":
+        return None
+    return "%" if field.startswith("orca_fan") else "mm³/s" if field == "orca_flow" else "°C"
 
 # ---- reading a material and its type out of text -----------------------------------------------
 _BASES = [("PC-ABS", r"pc[-/ ]?abs"), ("PCTG", r"pctg"), ("PETG", r"r?pet-?g"), ("PET", r"pet"), ("PLA", r"[re]?pla"), ("ABS", r"r?abs"),
@@ -184,9 +198,9 @@ def values(name: str | None, kind: str) -> dict:
     return p.get(kind) or p.get("any") or {}
 
 
-def overrides(filament: dict) -> dict[str, int | bool]:
+def overrides(filament: dict) -> dict[str, int | float | bool]:
     """The optional settings filled in on the filament in Spoolman, by field."""
-    out: dict[str, int | bool] = {}
+    out: dict[str, int | float | bool] = {}
     for field, (_, ftype, _) in SETTING_FIELDS.items():
         raw = extra_value(filament, field)
         if raw is None:
@@ -195,17 +209,17 @@ def overrides(filament: dict) -> dict[str, int | bool]:
             out[field] = raw.lower() == "true"
         else:
             try:
-                out[field] = round(float(raw))
+                out[field] = float(raw) if ftype == "float" else round(float(raw))
             except ValueError:
                 continue
     return out
 
 
-def orca_settings(spool: dict, kind: str, profile: str | None, rules: dict) -> dict[str, int]:
+def orca_settings(spool: dict, kind: str, profile: str | None, rules: dict) -> dict[str, int | float]:
     """OrcaSlicer settings to put on top of the profile: Spoolman's own values, and a chamber temperature where
     the material needs one and the profile has none."""
     f = spool.get("filament") or {}
-    out: dict[str, int] = {}
+    out: dict[str, int | float] = {}
     if kind == "qidi" and not values(profile, kind).get("chamber"):
         text = f"{f.get('material') or ''} {f.get('name') or ''}"
         base, key = material_of(f.get("material") or "")
@@ -218,17 +232,26 @@ def orca_settings(spool: dict, kind: str, profile: str | None, rules: dict) -> d
         for field in keys if value else ():
             out.update({k: round(float(value)) for k in SETTING_FIELDS[field][2]})
     for field, value in overrides(f).items():
-        out.update({k: int(value) for k in SETTING_FIELDS[field][2]})
+        out.update({k: value if isinstance(value, float) else int(value) for k in SETTING_FIELDS[field][2]})
+    low, high, stock = out.get("fan_min_speed"), out.get("fan_max_speed"), values(profile, kind)
+    if high is not None:                               # the slowest can't be above the fastest, which wins
+        out["fan_min_speed"] = min(stock.get("fan_min", 0) if low is None else low, high)
+        if high == 0:
+            out.update({k: 0 for k in OTHER_FANS if k not in out})
+    elif low is not None:
+        out["fan_max_speed"] = max(stock.get("fan_max", 100), low)
     return out
 
 
 def shown(spool: dict, kind: str, profile: str | None, rules: dict) -> dict:
-    """The temperatures that result, for the page."""
+    """The main values that result, for the page."""
     v, o = values(profile, kind), orca_settings(spool, kind, profile, rules)
     get = lambda key, short: o.get(key, v.get(short))
     return {"first": get("nozzle_temperature_initial_layer", "first"), "nozzle": get("nozzle_temperature", "nozzle"),
             "smooth": get("hot_plate_temp", "smooth"), "textured": get("textured_plate_temp", "textured"),
-            "chamber": get("chamber_temperature", "chamber") if kind == "qidi" else None}
+            "chamber": get("chamber_temperature", "chamber") if kind == "qidi" else None,
+            "fan_min": get("fan_min_speed", "fan_min"), "fan_max": get("fan_max_speed", "fan_max"),
+            "flow": get("filament_max_volumetric_speed", "flow")}
 
 
 # ---- the page: review, then save to Spoolman --------------------------------------------------------
@@ -274,8 +297,9 @@ class Stock:
                 if value is None or SETTING_FIELDS[field][1] == "boolean":
                     continue
                 top = next(v for k, v in LIMITS.items() if f"orca_{k}" in field)
-                if not 0 <= value <= top:
-                    raise ValueError(f"{SETTING_FIELDS[field][0]} should be 0 to {top} °C")
+                low = 0.5 if field == "orca_flow" else 0          # OrcaSlicer can't slice with no flow at all
+                if not low <= value <= top:
+                    raise ValueError(f"{SETTING_FIELDS[field][0]} should be {low} to {top} {unit(field)}")
         async with self._saving:
             before = {s["filament"]["id"]: s["filament"] for s in await self.spoolman.spools()
                       if (s.get("filament") or {}).get("id") is not None}
@@ -287,12 +311,12 @@ class Stock:
             backup = folder / (time.strftime("filaments-orca-%Y%m%d-%H%M%S") + f"-{time.time_ns() // 1000 % 1000000:06d}.json")
             backup.write_text(json.dumps([before[i["id"]] for i in items], indent=1))
             wanted = [(k, n, "text", None) for k, n in PROFILE_FIELDS.values()] + \
-                     [(k, n, t, None if t == "boolean" else "°C") for k, (n, t, _) in SETTING_FIELDS.items()]
+                     [(k, n, t, unit(k)) for k, (n, t, _) in SETTING_FIELDS.items()]
             await self.spoolman.ensure_filament_fields(wanted, order=60)
             written, errors = 0, []
             for i in items:
                 extra = {PROFILE_FIELDS[k][0]: json.dumps(v) if v else None for k, v in i["profiles"].items()}
-                extra.update({k: None if v is None else json.dumps(bool(v) if SETTING_FIELDS[k][1] == "boolean" else int(v))
+                extra.update({k: None if v is None else json.dumps({"boolean": bool, "float": float}.get(SETTING_FIELDS[k][1], int)(v))
                               for k, v in i["settings"].items()})
                 if not extra:
                     continue

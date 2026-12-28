@@ -232,7 +232,9 @@ The **OrcaSlicer** tab shows the profile picked for every filament, on the QIDI 
    for the printer where OrcaSlicer has one.
 3. Else a stand-in from `app/orca_rules.yaml`, which differs per kind of printer. To change one, put those lines in `orca_rules.yaml` in the data folder and restart.
 
-**Own settings** are optional filament fields for nozzle, each bed plate and the chamber; one that is filled in wins on every printer. Spoolman's
+**Own settings** are optional filament fields for nozzle, each bed plate, the chamber, the part cooling fans and the max flow
+(max volumetric speed); one that is filled in wins on every printer. **Fan, fastest** at 0 turns every part cooling fan off, also on overhangs. Max flow is
+left out when OrcaSlicer's printer has a nozzle under 0.4 mm, which keeps the stock value. Spoolman's
 Extruder temp and Bed temp count too. On the QIDI printers the chamber temperature comes from the rules when the profile has none,
 since OrcaSlicer's any-printer profiles never set it. The list of stock profiles is `app/orca_catalog.json`, made from OrcaSlicer 2.5.4 by
-`scripts/build_orca_catalog.py`. Needs plugin v0.4.0; older versions keep working as before.
+`scripts/build_orca_catalog.py`. Needs plugin v0.4.0, and v0.4.2 for fans and flow; older versions keep working as before.

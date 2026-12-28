@@ -117,6 +117,15 @@ def test_settings_from_spoolswitch_win():
     assert "nozzle_temperature" not in sp.build_preset({"spool_id": 1, "settings": {}}, "PolyLite ABS @System")
 
 
+def test_fan_and_flow():
+    slot = {"spool_id": 1, "settings": {"fan_max_speed": 0, "filament_max_volumetric_speed": 4.5}}
+    p = sp.build_preset(slot, "QIDI UltraPA")
+    assert p["fan_max_speed"] == ["0"] and p["filament_max_volumetric_speed"] == ["4.5"]
+    small = sp.build_preset(slot, "QIDI UltraPA", own_flow=False)
+    assert small["fan_max_speed"] == ["0"] and "filament_max_volumetric_speed" not in small
+    assert [sp.small_nozzle(v) for v in ("0.2", ["0.4"], "0.4,0.4", "0.6", "", None)] == [True, False, False, False, False, False]
+
+
 def test_file_name_has_the_version():
     version = FILE.name.removeprefix("spoolswitch_slots_").removesuffix("_any.py")
     text = FILE.read_text(encoding="utf-8")

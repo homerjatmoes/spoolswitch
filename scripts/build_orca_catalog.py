@@ -4,7 +4,7 @@
     python scripts/build_orca_catalog.py OrcaSlicer 2.5.4
 
 The file lists each stock filament profile by its name without the printer part ("PolyLite ABS"), its brand and type,
-and its main temperatures: on the QIDI printers, on the SPARKX i7, and in the any-printer library.
+and its main temperatures, fan speeds and max flow: on the QIDI printers, on the SPARKX i7, and in the any-printer library.
 """
 import json
 import sys
@@ -14,7 +14,8 @@ OUT = Path(__file__).parent.parent / "app" / "orca_catalog.json"
 MAKERS = {"qidi": ("Qidi", ("Qidi Q2 0.4 nozzle", "Qidi X-Plus 5 0.4 nozzle")),
           "creality": ("Creality", ("Creality SPARKX i7 0.4 nozzle",))}
 VALUES = {"first": "nozzle_temperature_initial_layer", "nozzle": "nozzle_temperature", "smooth": "hot_plate_temp",
-          "textured": "textured_plate_temp", "chamber": "chamber_temperature"}
+          "textured": "textured_plate_temp", "chamber": "chamber_temperature",
+          "fan_min": "fan_min_speed", "fan_max": "fan_max_speed", "flow": "filament_max_volumetric_speed"}
 
 
 def load(folder: Path) -> dict[str, dict]:
@@ -35,12 +36,12 @@ def first(value) -> str:
     return str(value[0] if isinstance(value, list) and value else value or "")
 
 
-def values(d: dict) -> dict[str, int]:
+def values(d: dict) -> dict[str, int | float]:
     out = {}
     for short, key in VALUES.items():
         text = first(d.get(key))
         if text.replace(".", "", 1).isdigit():
-            out[short] = round(float(text))
+            out[short] = round(float(text)) if short != "flow" or float(text).is_integer() else float(text)
     return out
 
 

@@ -64,7 +64,7 @@ class TagBytes(BaseModel):
 class StockItem(BaseModel):
     id: int
     profiles: dict[str, str | None] = {}
-    settings: dict[str, int | bool | None] = {}
+    settings: dict[str, int | float | bool | None] = {}
 
 
 class TagWritten(BaseModel):
@@ -403,7 +403,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             raise HTTPException(502, f"Spoolman unreachable: {exc}")
         return {"filaments": rows,
                 "profiles": {k: [n for n in stock.catalog() if stock.available(n, k)] for k in stock.KINDS},
-                "fields": [{"key": k, "name": n, "type": t} for k, (n, t, _) in stock.SETTING_FIELDS.items()]}
+                "fields": [{"key": k, "name": n, "type": t, "unit": stock.unit(k)} for k, (n, t, _) in stock.SETTING_FIELDS.items()]}
 
     @app.post("/api/orca/profiles")
     async def api_orca_profiles_save(items: list[StockItem]):

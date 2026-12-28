@@ -6,7 +6,7 @@
 # name = "SpoolSwitch Slots"
 # description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
 # author = "homerjatmoes"
-# version = "0.4.1"
+# version = "0.4.2"
 # ///
 """SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
 
@@ -52,7 +52,9 @@ PLATES = ("supertack_plate_temp", "cool_plate_temp", "textured_cool_plate_temp",
           "textured_plate_temp")
 # The only settings taken from SpoolSwitch.
 SETTINGS = {"nozzle_temperature", "nozzle_temperature_initial_layer", "chamber_temperature", "chamber_minimal_temperature",
-            "activate_chamber_temp_control", *PLATES, *(p + "_initial_layer" for p in PLATES)}
+            "activate_chamber_temp_control", "fan_min_speed", "fan_max_speed", "overhang_fan_speed", "internal_bridge_fan_speed",
+            "support_material_interface_fan_speed", "ironing_fan_speed", "additional_cooling_fan_speed",
+            "filament_max_volumetric_speed", *PLATES, *(p + "_initial_layer" for p in PLATES)}
 
 
 # ---- pure logic (no OrcaSlicer needed; tested outside it) -------------------------------------------------------
@@ -111,8 +113,15 @@ def _fmt(v: float) -> str:
     return str(int(v)) if float(v).is_integer() else str(round(v, 3))
 
 
-def build_preset(slot: dict, parent: str) -> dict:
-    """The preset JSON for one loaded spool. Values are lists of strings, as OrcaSlicer stores them."""
+def small_nozzle(value: object) -> bool:
+    """Under 0.4 mm, from OrcaSlicer's nozzle_diameter ("0.4", "0.4,0.4" or a list)."""
+    sizes = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", str(value or ""))]
+    return bool(sizes) and min(sizes) < 0.39
+
+
+def build_preset(slot: dict, parent: str, own_flow: bool = True) -> dict:
+    """The preset JSON for one loaded spool. Values are lists of strings, as OrcaSlicer stores them.
+    own_flow False: keep the stock profile's max flow. Spoolman's is meant for a 0.4 nozzle and is too much for a smaller one."""
     name = preset_name(slot)
     colors = slot.get("colors") or []
     colour = "#" + colors[0].lstrip("#")[:6] if colors else "#808080"
@@ -128,7 +137,8 @@ def build_preset(slot: dict, parent: str) -> dict:
     settings = slot.get("settings")
     nozzle, bed = _num(slot.get("nozzle_temp")), _num(slot.get("bed_temp"))
     if isinstance(settings, dict):     # SpoolSwitch 1.7 and newer; 0 is a real value here (a cold chamber)
-        preset.update({k: [str(v)] for k, v in settings.items() if k in SETTINGS and isinstance(v, int)})
+        preset.update({k: [str(v)] for k, v in settings.items() if k in SETTINGS and isinstance(v, (int, float))
+                       and (own_flow or k != "filament_max_volumetric_speed")})
         nozzle = bed = None            # already among the settings
     if nozzle:
         preset["nozzle_temperature"] = [_fmt(nozzle)]
@@ -223,7 +233,7 @@ def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
         if old.name not in keep:
             old.unlink()
     with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.1"}, handle, indent=2)
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.2"}, handle, indent=2)
     return target
 
 
@@ -290,6 +300,13 @@ def account_folder(bundle, root: Path | None) -> str:
     return ""
 
 
+def nozzle_is_small(bundle) -> bool:
+    try:
+        return small_nozzle(bundle.full_config_value("nozzle_diameter"))
+    except Exception:      # not worth failing the whole run over
+        return False
+
+
 def take_snapshot() -> dict | None:
     """What the run needs from OrcaSlicer's presets. Must be called where presets may be read (the UI thread)."""
     try:
@@ -304,6 +321,7 @@ def take_snapshot() -> dict | None:
         _snap.update(
             printer=str(getattr(bundle.printers.selected_preset(), "name", "") or ""),
             host=str(bundle.full_config_value("print_host") or ""),
+            small_nozzle=nozzle_is_small(bundle),
             plate_slots=len(bundle.current_filament_preset_names()),
             candidates=cands, folder=account_folder(bundle, orca_root()))
         return _snap
@@ -331,7 +349,7 @@ def run(cfg: dict) -> str:
                 continue
             parent, _ = parent_for(s, p, snap["candidates"], p is printer)
             if parent:
-                presets[preset_name(s)] = build_preset(s, parent)
+                presets[preset_name(s)] = build_preset(s, parent, own_flow=not snap.get("small_nozzle"))
     root = orca_root()
     if not root:
         raise RuntimeError("Could not find OrcaSlicer's data folder")

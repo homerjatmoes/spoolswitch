@@ -63,7 +63,8 @@ const say = (t, bad) => { $('#msg').textContent = t; $('#msg').className = 'msg'
 const pair = (a, b) => a == null && b == null ? '?' : a === b || b == null ? a : a == null ? b : `${a} / ${b}`;
 
 function temps(k, t) {
-  return `Nozzle <b>${pair(t.first, t.nozzle)}</b>, bed <b>${pair(t.smooth, t.textured)}</b>` + (k === 'qidi' ? `, chamber <b>${t.chamber || 'off'}</b>` : '') + ' °C';
+  return `Nozzle <b>${pair(t.first, t.nozzle)}</b>, bed <b>${pair(t.smooth, t.textured)}</b>` + (k === 'qidi' ? `, chamber <b>${t.chamber || 'off'}</b>` : '') + ' °C<br>'
+    + `Fan <b>${t.fan_max === 0 ? 'off' : pair(t.fan_min, t.fan_max) + ' %'}</b>, max flow <b>${t.flow ?? '?'}</b> mm³/s`;
 }
 function card(r) {
   const own = Object.keys(r.settings).length;
@@ -72,10 +73,10 @@ function card(r) {
     <div class="kinds">${KINDS.map(([k, title]) => `<div class="kind"><div><span>${title}</span><small class="${r[k].from === 'none' || !r[k].known ? 'none' : ''}">${r[k].profile && !r[k].known ? 'not in OrcaSlicer 2.5.4' : FROM[r[k].from]}</small></div>
       <select data-k="${k}" aria-label="Profile on the ${title}"><option value="">Automatic</option>${(r[k].known ? [] : r[k].profile ? [r[k].profile] : []).concat(names[k]).map(n =>
         `<option${n === r[k].profile ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select><div class="t">${temps(k, r[k].temps)}</div></div>`).join('')}</div>
-    ${open.has(r.id) ? `<div class="own"><p class="hint">Fill in only what should differ from the profile, in °C. A value here wins on every printer.${
+    ${open.has(r.id) ? `<div class="own"><p class="hint">Fill in only what should differ from the profile. A value here wins on every printer. Fan, fastest at 0 turns every part cooling fan off. Max flow is for a 0.4 mm or larger nozzle.${
         r.old.nozzle || r.old.bed ? ` Spoolman's own Extruder temp (${r.old.nozzle || 'empty'}) and Bed temp (${r.old.bed || 'empty'}) are used too, unless you fill in the same setting here.` : ''}</p>
-      ${fields.map(f => `<label>${esc(f.name)}${f.type === 'boolean' ? `<select data-s="${f.key}"><option value=""></option><option value="1"${r.settings[f.key] === true ? ' selected' : ''}>On</option><option value="0"${r.settings[f.key] === false ? ' selected' : ''}>Off</option></select>`
-        : `<input type="number" inputmode="numeric" min="0" max="400" data-s="${f.key}" value="${r.settings[f.key] ?? ''}">`}</label>`).join('')}
+      ${fields.map(f => `<label>${esc(f.name)}${f.unit ? ', ' + f.unit : ''}${f.type === 'boolean' ? `<select data-s="${f.key}"><option value=""></option><option value="1"${r.settings[f.key] === true ? ' selected' : ''}>On</option><option value="0"${r.settings[f.key] === false ? ' selected' : ''}>Off</option></select>`
+        : `<input type="number" inputmode="decimal" min="0" max="400" step="${f.type === 'float' ? 'any' : 1}" data-s="${f.key}" value="${r.settings[f.key] ?? ''}">`}</label>`).join('')}
       <p><button class="pri" data-act="save">Save these</button></p></div>` : ''}</div>`;
 }
 function render() {
@@ -113,7 +114,7 @@ $('#list').onclick = e => { const b = e.target.closest('[data-act]'); if (!b) re
   if (b.dataset.act === 'own') { open.has(id) ? open.delete(id) : open.add(id); render(); return; }
   const settings = {};
   for (const el of box.querySelectorAll('[data-s]')) {
-    const f = fields.find(x => x.key === el.dataset.s), v = el.value === '' ? null : f.type === 'boolean' ? el.value === '1' : Math.round(+el.value);
+    const f = fields.find(x => x.key === el.dataset.s), v = el.value === '' ? null : f.type === 'boolean' ? el.value === '1' : f.type === 'float' ? +el.value : Math.round(+el.value);
     if (v !== (r.settings[f.key] ?? null)) settings[f.key] = v;
   }
   Object.keys(settings).length ? save([{id, profiles: {}, settings}], () => 'Saved.') : say('Nothing changed.');

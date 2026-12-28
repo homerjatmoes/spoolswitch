@@ -88,3 +88,30 @@ def test_slots_page_and_saving(client, world, settings):
     assert post({"id": 10, "profiles": {"qidi": "CR-PLA"}}).status_code == 400                         # an i7 profile
     assert post({"id": 10, "settings": {"orca_chamber": 300}}).status_code == 400
     assert client.get("/orca").status_code == 200
+
+
+def test_fans_and_flow():
+    def settings(**extra):
+        s = {"id": 1, "filament": {"vendor": {"name": "Overture"}, "material": "PA Easy", "name": "Nylon Black"}}
+        s["filament"]["extra"] = {k: str(v) for k, v in extra.items()}
+        return stock.orca_settings(s, "qidi", "QIDI UltraPA", RULES)
+    stock_fan = stock.values("QIDI UltraPA", "qidi")
+    off = settings(orca_fan_max=0, orca_flow="4.5")
+    assert off["fan_min_speed"] == off["fan_max_speed"] == 0 and all(off[k] == 0 for k in stock.OTHER_FANS)
+    assert off["filament_max_volumetric_speed"] == 4.5
+    assert settings(orca_fan_max=0, orca_fan_overhang=30)["overhang_fan_speed"] == 30       # asked for, so kept
+    assert settings(orca_fan_max=100) == {"fan_max_speed": 100, "fan_min_speed": stock_fan["fan_min"]}
+    assert settings(orca_fan_min=90, orca_fan_max=40)["fan_min_speed"] == 40
+    assert settings(orca_fan_min=100)["fan_max_speed"] == 100
+    assert not any("fan" in k for k in settings(orca_flow=4))
+
+
+def test_saving_flow(client, world):
+    world.spools[1]["filament"]["id"] = 10
+    post = lambda **s: client.post("/api/orca/profiles", json=[{"id": 10, "settings": s}])
+    assert post(orca_flow=4.5, orca_fan_max=0).json()["written"] == 1
+    assert world.spools[1]["filament"]["extra"] == {"orca_flow": "4.5", "orca_fan_max": "0"}
+    assert world.filament_fields["orca_flow"]["field_type"] == "float" and world.filament_fields["orca_fan_max"]["unit"] == "%"
+    row = next(r for r in client.get("/api/orca/profiles").json()["filaments"] if r["id"] == 10)
+    assert row["qidi"]["temps"]["flow"] == 4.5 and row["qidi"]["temps"]["fan_max"] == 0
+    assert post(orca_flow=0).status_code == 400 and post(orca_fan_max=101).status_code == 400
