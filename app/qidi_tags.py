@@ -15,12 +15,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import spool_labels
-from .spoolman import spool_colors
+from .spoolman import extra_value, spool_colors
 
 CFG_NAME = "officiall_filas_list.cfg"
+COLOR_KEY = "tag_color"                     # Spoolman spool extra field: which color of a multicolor spool goes on its tag
 EXTRA_KEY = "qidi_tag"                      # Spoolman spool extra field: the three bytes written, as hex
 STOCK_MAX_MATERIAL = 50                     # QIDI's tag spec: material codes 1-50
 COLOR_FAR = 20.0                            # delta E above which the palette color is a poor stand-in
+GRAY = 12.0                                 # chroma below which a color counts as black, white or gray
 TRAILER = "FFFFFFFFFFFFFF078069FFFFFFFFFFFF"   # factory sector trailer: both keys FF.., standard access bits
 
 
@@ -140,6 +142,23 @@ def nearest_color(rgb: str, palette: dict[int, str]) -> tuple[int, float]:
     return best, delta_e(rgb, palette[best])
 
 
+def tag_color(spool: dict, palette: dict[int, str] | None = None) -> str:
+    """The one color (RRGGBB) a spool's tag gets, "" if it has none. Of several: the one chosen before, else the one
+    already on its QIDI tag, else the first that isn't black, white or gray, as those are the least telling."""
+    colors = [c.lstrip("#")[:6] for c in spool_colors(spool)]
+    if len(colors) < 2:
+        return colors[0] if colors else ""
+    chosen = (extra_value(spool, COLOR_KEY) or "").upper()
+    if chosen in colors:
+        return chosen
+    written = extra_value(spool, EXTRA_KEY) or ""
+    if palette and re.fullmatch(r"[0-9A-Fa-f]{6}", written):
+        on_tag = next((c for c in colors if nearest_color(c, palette)[0] == int(written[2:4], 16)), None)
+        if on_tag:
+            return on_tag
+    return next((c for c in colors if math.hypot(*_lab(c)[1:]) > GRAY), colors[0])
+
+
 # ---- material: Spoolman's material + name -> a name in the printer's list ----------------
 # First match wins. Each rule: (base material pattern, words in the spool's text, cfg names to try in order).
 _RULES: list[tuple[str, str, list[str]]] = [
@@ -253,10 +272,10 @@ def suggest(spool: dict, table: Table, links: dict[int, str] | None = None, tdfp
     colors = spool_colors(spool)
     col, de, rgb = None, None, ""
     if colors:
-        rgb = colors[0].lstrip("#")[:6]
+        rgb = tag_color(spool, table.colors)
         col, de = nearest_color(rgb, table.colors)
         if len(colors) > 1:
-            notes.append("several colors: the first one is used")
+            notes.append(f"several colors: #{rgb} is used")
         if de > COLOR_FAR:
             notes.append(f"nearest palette color is far off (ΔE {de:.0f})")
     else:
@@ -271,5 +290,6 @@ def suggest(spool: dict, table: Table, links: dict[int, str] | None = None, tdfp
     best = None
     if None not in (mat, col, ven):
         best = tag_hex(mat, col, ven)
-    return {"material": mat, "material_why": why, "color": col, "color_rgb": rgb, "delta_e": None if de is None else round(de, 1),
+    return {"material": mat, "material_why": why, "color": col, "color_rgb": rgb,
+            "choices": {c: nearest_color(c, table.colors)[0] for c in dict.fromkeys(x.lstrip("#")[:6] for x in colors)}, "delta_e": None if de is None else round(de, 1),
             "vendor": ven, "brand": brand, "hex": best, "notes": notes}

@@ -6,6 +6,7 @@ app locks and encrypts the text built here.
 """
 from __future__ import annotations
 
+from .qidi_tags import tag_color
 from .spoolman import spool_colors
 from .stock import material_of, words_of
 
@@ -57,17 +58,15 @@ def payload(spool_id: int, material: str, color: str, grams: float | None) -> st
     return (head + "i7").ljust(PAYLOAD)
 
 
-def suggest(spool: dict) -> dict:
-    """A tag for this spool, or what is missing. `text` has the material code where the page can put another one."""
+def suggest(spool: dict, color: str | None = None) -> dict:
+    """A tag for this spool in this color (tag_color's if None), or what is missing. `text` has the material code where the page can put another one."""
     f = spool.get("filament") or {}
     colors, code, notes = spool_colors(spool), pick_material(spool), []
     if not colors:
         notes.append("no color in Spoolman")
-    elif len(colors) > 1:
-        notes.append("several colors: the first one is used")
     if not code:
         notes.append(f"Creality has no code for {f.get('material') or 'this material'}")
-    color = colors[0].lstrip("#")[:6] if colors else ""
+    color = tag_color(spool) if color is None else color
     grams = spool.get("initial_weight") or f.get("weight")
     return {"material": code, "color": color, "notes": notes,
             "text": payload(spool["id"], "#####", color, grams) if color else ""}

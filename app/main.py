@@ -69,6 +69,7 @@ class TagWritten(BaseModel):
     uid: str
     kind: str                      # qidi or creality
     value: str                     # the three QIDI bytes as hex, or the Creality material code
+    color: str = ""                # RRGGBB: which color of a multicolor spool was written
 
 
 class TagUid(BaseModel):
@@ -751,7 +752,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                          "qidi_written": (extra_value(s, qidi_tags.EXTRA_KEY) or "").upper(),
                          "creality_written": extra_value(s, creality_tags.EXTRA_KEY) or "",
                          "qidi": qidi_tags.suggest(s, table, tdfp_color=(t or {}).get("color") or "") if table else None,
-                         "creality": creality_tags.suggest(s)})
+                         "creality": creality_tags.suggest(s, qidi_tags.tag_color(s, table.colors if table else None))})
         rows.sort(key=lambda r: r["label"].lower())
         return {"spools": rows, "creality_materials": creality_tags.MATERIALS,
                 "cfg": {"materials": table.materials, "colors": table.colors, "vendors": table.vendors} if table else None}
@@ -787,11 +788,17 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             key, name, value = creality_tags.EXTRA_KEY, "Creality tag", body.value
         else:
             raise HTTPException(400, "not something a tag can hold")
+        extra, color = {key: value}, body.color.upper()
+        if color and not re.fullmatch(r"[0-9A-F]{6}", color):
+            raise HTTPException(400, "not a color")
         try:
             await state["sm"].ensure_text_field(key, name)
+            if color:
+                await state["sm"].ensure_text_field(qidi_tags.COLOR_KEY, "Color on the tag")
+                extra[qidi_tags.COLOR_KEY] = color
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"Spoolman: {error_text(exc)}")
-        await _set_uid(uid, spool_id, {key: value})
+        await _set_uid(uid, spool_id, extra)
         return {"written": value}
 
     @app.post("/api/rfid/{spool_id}/tag")

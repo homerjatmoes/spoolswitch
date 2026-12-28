@@ -113,7 +113,8 @@ takes the place of Tags (the menu still opens the Tags page). It has three butto
 - **Read** shows the spool a tag belongs to, in a box with the spool's color. The tag's serial number is kept in the spool's
   Spoolman field `tag_uid`, so the exact spool comes up. For a tag written before that, pick the spool once.
 - **Write** puts the chosen spool on the tag, for a QIDI printer (as on the Tags page) or for a Creality CFS (maker Creality, a
-  material code, the exact color). It reads the tag back to check it and marks the spool in Spoolman (`qidi_tag`, `creality_tag`).
+  material code, the exact color). For a multicolor spool, tap the color that goes on the tag; it is remembered in `tag_color`. Until
+  then it is the first one that isn't black, white or gray. It reads the tag back to check it and marks the spool in Spoolman (`qidi_tag`, `creality_tag`).
 - **Format** makes a tag blank again, also one written as a Creality tag. A tag that holds something is never erased without asking,
   unless it is the chosen spool's own tag.
 

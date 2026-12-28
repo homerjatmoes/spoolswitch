@@ -34,6 +34,9 @@ input,select{font:inherit;color:inherit;background:var(--bg);border:1px solid va
 .seg button:first-child{border-radius:12px 0 0 12px}.seg button:last-child{border-radius:0 12px 12px 0}
 .what{margin:10px 2px 0;font-size:14px;color:#c5cde2}.note{color:var(--warn)}
 .what select{margin-top:6px}
+.cols{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 2px 0;font-size:14px;color:#c5cde2}
+.cols button{width:48px;height:48px;padding:0;border-radius:12px;border:2px solid #fff4}
+.cols button[aria-pressed=true]{outline:3px solid var(--acc);outline-offset:2px}
 #other{display:block;margin:4px auto;color:var(--acc);background:none;border:0;font-weight:600}
 .res{border-radius:12px;padding:11px 13px;font-weight:600;margin-bottom:12px;border:1px solid var(--line);background:var(--card)}
 .res.ok{background:#0f4f46;border-color:var(--acc)}.res.err{background:#5a2a0f;border-color:var(--hot)}
@@ -62,6 +65,7 @@ dialog h3{margin:0 0 8px;font-size:21px}dialog p{margin:0 0 16px;color:#c5cde2}
   <div id="box"></div>
   <div class="to">
     <div class="seg" id="kind" role="group" aria-label="Write the tag for"><button data-k="qidi">QIDI tag</button><button data-k="creality">Creality tag</button></div>
+    <div class="cols" id="cols" role="group" aria-label="Color on the tag"></div>
     <div class="what" id="what"></div>
   </div>
   <button id="other">Choose another spool</button>
@@ -80,7 +84,7 @@ async function api(path, body) {
 }
 const app = window.Android && window.Android.rfid ? window.Android : null;
 const PAGE = 60;
-let spools = [], mats = {}, cfg = null, one = null, kind = 'qidi', job = null, picks = {}, unknownUid = null;
+let spools = [], mats = {}, cfg = null, one = null, kind = 'qidi', job = null, picks = {}, colorPicks = {}, unknownUid = null;
 try { kind = localStorage.getItem('spoolswitch.tagKind') || kind; } catch (e) {}
 const byId = id => spools.find(s => s.id === id);
 const label = s => `#${s.id} ${s.brand} ${s.name}`.trim();
@@ -112,18 +116,27 @@ function box(s) {
 
 // ---- what Write would put on the tag
 const code = s => picks[s.id] || s.creality.material;
+const color = s => colorPicks[s.id] || s.creality.color;           // a multicolor spool's tag holds one of its colors
+const several = s => new Set(s.colors.map(c => c.slice(1, 7))).size > 1;
+const qidiColor = s => s.qidi.choices[color(s)] ?? s.qidi.color;
 function tag(s) {
-  if (kind === 'qidi') return s.qidi && s.qidi.hex ? {data: s.qidi.hex, value: s.qidi.hex.slice(0, 6)} : null;
-  return code(s) && s.creality.text ? {data: s.creality.text.replace('#####', code(s)), value: code(s)} : null;
+  const more = several(s) ? {color: color(s)} : {};
+  if (kind === 'qidi') {
+    if (!s.qidi || !s.qidi.hex) return null;
+    const h = s.qidi.hex, data = h.slice(0, 2) + qidiColor(s).toString(16).toUpperCase().padStart(2, '0') + h.slice(4);
+    return {data, value: data.slice(0, 6), ...more};
+  }
+  const t = s.creality.text;                                       // material in characters 12-16, color in 18-23
+  return code(s) && t ? {data: t.slice(0, 12) + code(s) + t[17] + color(s) + t.slice(24), value: code(s), ...more} : null;
 }
 function what(s) {
   if (kind === 'qidi') {
     if (!cfg) return '<span class="note">Upload the printer\'s filament list on the Tags page first (in the app: menu, Tags page).</span>';
-    const t = s.qidi, notes = t.notes.map(n => `<div class="note">${esc(n)}</div>`).join('');
-    return (t.hex ? `The printer will show <b>${esc(cfg.materials[t.material])}</b>, color #${esc(cfg.colors[t.color])}, ${esc(cfg.vendors[t.vendor] ?? '?')}` : '') + notes;
+    const t = s.qidi, notes = t.notes.filter(n => !(several(s) && /color/.test(n))).map(n => `<div class="note">${esc(n)}</div>`).join('');
+    return (t.hex ? `The printer will show <b>${esc(cfg.materials[t.material])}</b>, color #${esc(cfg.colors[qidiColor(s)])}, ${esc(cfg.vendors[t.vendor] ?? '?')}` : '') + notes;
   }
   const c = s.creality;
-  return `The printer will show Creality, color #${esc(c.color || '?')}, and this material:
+  return `The printer will show Creality, color #${esc(color(s) || '?')}, and this material:
     <select id="mat" aria-label="Material on the tag"><option value="">Choose…</option>${Object.entries(mats).map(([k, n]) =>
       `<option value="${k}"${k === code(s) ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>` + c.notes.map(n => `<div class="note">${esc(n)}</div>`).join('');
 }
@@ -134,6 +147,9 @@ function render() {
   $('#find').hidden = !!s; $('#one').hidden = !s;
   if (s) {
     $('#box').innerHTML = box(s); $('#what').innerHTML = what(s);
+    $('#cols').hidden = !several(s);
+    $('#cols').innerHTML = 'Color on the tag' + [...new Set(s.colors.map(c => c.slice(1, 7)))].map(c =>
+      `<button data-c="${c}" style="background:#${c}" aria-label="#${c}" aria-pressed="${c === color(s)}"></button>`).join('');
     document.querySelectorAll('#kind button').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === kind));
   } else {
     const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -166,7 +182,7 @@ function ask(title, text, buttons) {
 function start(op, more) {
   if (job && !more) { app.cancel(); const same = job.op === op; job = null; if (same) { say('', ''); render(); return; } }
   const s = one && byId(one), j = {op};
-  if (op === 'write') { const t = tag(s); Object.assign(j, {kind, data: t.data, own: s.uids, spool: s.id, value: t.value}); }
+  if (op === 'write') { const t = tag(s); Object.assign(j, {kind, data: t.data, own: s.uids, spool: s.id, value: t.value, color: t.color}); }
   Object.assign(j, more || {});
   unknownUid = null;
   const err = app.rfid(JSON.stringify(j));
@@ -216,7 +232,7 @@ window.onRfid = async r => {
   }
   try {
     if (r.op === 'format') { await api('/api/rfid/formatted', {uid: r.uid}); await load(); say('ok', '✓ Tag formatted. It is blank now.'); }
-    else { await api(`/api/rfid/${j.spool}/written`, {uid: r.uid, kind: j.kind, value: j.value}); await load(); say('ok', `✓ ${j.kind === 'qidi' ? 'QIDI' : 'Creality'} tag written and checked: ${label(byId(j.spool))}`); }
+    else { await api(`/api/rfid/${j.spool}/written`, {uid: r.uid, kind: j.kind, value: j.value, color: j.color || ''}); await load(); say('ok', `✓ ${j.kind === 'qidi' ? 'QIDI' : 'Creality'} tag written and checked: ${label(byId(j.spool))}`); }
   } catch (e) { say('err', `The tag is ${r.op === 'format' ? 'formatted' : 'written'}, but Spoolman could not be updated: ${e.message}`); }
   render();
 };
@@ -237,6 +253,7 @@ $('#list').onclick = async e => {
 };
 $('#kind').onclick = e => { const b = e.target.closest('[data-k]'); if (!b || job) return; kind = b.dataset.k;
   try { localStorage.setItem('spoolswitch.tagKind', kind); } catch (err) {} render(); };
+$('#cols').onclick = e => { const b = e.target.closest('[data-c]'); if (b && !job) { colorPicks[one] = b.dataset.c; render(); } };
 $('#what').onchange = e => { if (e.target.id === 'mat') { picks[one] = e.target.value; render(); } };
 async function load() {
   const r = await api('/api/rfid');

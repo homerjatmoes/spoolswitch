@@ -48,6 +48,26 @@ def test_a_tag_belongs_to_one_spool(client, world):
     assert client.get("/rfid").status_code == 200
 
 
+def test_one_color_of_several(client, world):
+    from app.qidi_tags import tag_color
+    client.post("/api/tags/cfg", content=CFG)
+    s = world.spools[1]
+    s["filament"].update(color_hex=None, multi_color_hexes="000000,2850FF,FE98FE")
+    row = lambda: next(r for r in client.get("/api/rfid").json()["spools"] if r["id"] == 1)
+    r = row()
+    assert r["creality"]["color"] == "2850FF" == r["qidi"]["color_rgb"] and r["creality"]["text"][18:24] == "2850FF"      # not the black
+    assert r["qidi"]["choices"] == {"000000": 2, "2850FF": 6, "FE98FE": 7}
+    s["extra"]["qidi_tag"] = '"270202"'                                    # a tag already written in black stays right
+    assert row()["qidi"]["hex"][2:4] == "02" and row()["creality"]["color"] == "000000"
+    b = {"uid": "04A1B2C3", "kind": "creality", "value": "06001", "color": "FE98FE"}
+    assert client.post("/api/rfid/1/written", json=b).status_code == 200
+    assert row()["creality"]["color"] == "FE98FE" == row()["qidi"]["color_rgb"]
+    assert client.post("/api/rfid/1/written", json={**b, "color": "pink"}).status_code == 400
+    s["filament"]["multi_color_hexes"] = "000000,FFFFFF"                   # all neutral: the first
+    s["extra"] = {}
+    assert tag_color(s) == "000000"
+
+
 def test_multicolor_fill(settings, http, world, monkeypatch):
     from fastapi.testclient import TestClient
     from app.colors import Colors
