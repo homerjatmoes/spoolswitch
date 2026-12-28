@@ -36,7 +36,16 @@ and Creality (SPARKX i7 with CFS Lite) are built in.
 8. To update after a push to GitHub: rebuild the stack (`docker compose build --no-cache && docker compose up -d`).
    Pages and scripts are served so a normal reload picks up the new version; the version shows under the header.
 
-No login: keep it LAN-only or behind your proxy's auth.
+### Login (optional)
+Off until you make the first user under **Account** (top right). From then on, every page and every change needs a device that has signed
+in, which stays signed in for 180 days after its last use. Sign in over HTTPS, not the plain `http://` address, so the password isn't sent readable.
+
+- **Authenticator codes** (Google Authenticator, Aegis, 1Password...) can be turned on per user. You get eight recovery codes for a lost phone.
+- **Readable without signing in:** `/health`, `/api/state`, `/api/orca/slots` and `/api/export/spools`, so the OrcaSlicer plugin and the
+  Thingport tools keep working. They list spools and slots and change nothing. Don't open them to the internet if that matters to you.
+- **Locked out?** In the Unraid terminal: `docker exec -it spoolswitch python -m app.auth` sets a new password, turns codes off for a user,
+  or turns the login off.
+- Users are kept in `auth.db` in the data folder. After five wrong tries for a name, sign-in waits longer after each one, up to 5 minutes.
 
 ## Using it
 

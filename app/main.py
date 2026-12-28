@@ -7,14 +7,16 @@ import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__, creality_tags, labels, qidi_tags, spool_labels, stock
+from .auth import COOKIE, KEEP, Auth, AuthError, is_open
 from .colors import Colors
 from .config import Settings, load_settings
 from .slots import SlotMap, build_assignments, parse_scan
@@ -78,6 +80,23 @@ class TagUid(BaseModel):
     value: str = ""
 
 
+class SignIn(BaseModel):
+    user: str
+    password: str
+    code: str = ""
+    keep: bool = False
+
+
+class PasswordReq(BaseModel):
+    password: str                  # the signed-in user's own, asked again for changes to the login
+    new: str = ""
+    user: str = ""
+
+
+class CodeReq(BaseModel):
+    code: str
+
+
 class LinkReq(BaseModel):
     pairs: list[LinkPair] = []
     create: list[str] = []
@@ -126,10 +145,15 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                 await client.aclose()
 
     app = FastAPI(title="SpoolSwitch", lifespan=lifespan)
+    auth = Auth(settings.data_dir)
 
     @app.exception_handler(SwitchError)
     async def _switch_err(_: Request, exc: SwitchError):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
+
+    @app.exception_handler(AuthError)
+    async def _auth_err(_: Request, exc: AuthError):
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
 
     async def _spools() -> list[dict]:
         try:
@@ -146,6 +170,114 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         if ctype.startswith("text/html") or (request.url.path.startswith("/static/") and request.url.path.endswith((".js", ".css"))):
             res.headers["Cache-Control"] = "no-cache"   # scripts too: a page update often comes with one
         return res
+
+    def _set_cookie(request: Request, res: Response, token: str, keep: bool) -> None:
+        https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+        res.set_cookie(COOKIE, token, max_age=KEEP if keep else None, httponly=True, samesite="lax", secure=https)
+
+    @app.middleware("http")
+    async def signed_in(request: Request, call_next):
+        """With a user made, everything but the few open addresses in auth.py needs a signed-in device."""
+        path, token = request.url.path, request.cookies.get(COOKIE)
+        user, extended = auth.session(token)
+        request.state.user = user
+        if not user and not is_open(request.method, path) and auth.enabled:
+            if request.method == "GET" and not path.startswith("/api/") and "text/html" in request.headers.get("accept", ""):
+                to = path + (f"?{request.url.query}" if request.url.query else "")
+                res = RedirectResponse(f"/login?next={quote(to, safe='/')}", 303)
+            else:
+                res = JSONResponse({"detail": "Sign in to SpoolSwitch first"}, 401)
+            res.headers["Cache-Control"] = "no-store"
+            return res
+        res = await call_next(request)
+        if extended and path != "/api/auth/logout":
+            _set_cookie(request, res, token, True)
+        return res
+
+    # ---- Login: plain functions, so checking a password doesn't hold up the rest --------------------
+    def _json_only(request: Request) -> None:
+        """Another website can't send this content type here without the browser asking first."""
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise AuthError("Send JSON", 415)
+
+    def _me(request: Request) -> str:
+        if not request.state.user:
+            raise AuthError("Sign in to SpoolSwitch first", 401)
+        return request.state.user
+
+    @app.get("/login")
+    def login_page():
+        return _page("login.html") if auth.enabled else RedirectResponse("/account", 303)
+
+    @app.get("/account")
+    def account_page():
+        return _page("account.html")
+
+    @app.get("/api/auth/me")
+    def auth_me(request: Request):
+        about = auth.about(request.state.user) if request.state.user else {"user": None}
+        return JSONResponse({"enabled": auth.enabled, **about}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/auth/setup", dependencies=[Depends(_json_only)])
+    def auth_setup(req: SignIn, request: Request):
+        name = auth.add_user(req.user, req.password, first=True)
+        res = JSONResponse({"ok": True})
+        _set_cookie(request, res, auth.new_session(name, True), True)
+        return res
+
+    @app.post("/api/auth/login", dependencies=[Depends(_json_only)])
+    def auth_login(req: SignIn, request: Request):
+        token = auth.sign_in(req.user, req.password, req.code, req.keep)
+        if token is None:
+            return {"ok": False, "need_code": True}
+        res = JSONResponse({"ok": True})
+        _set_cookie(request, res, token, req.keep)
+        return res
+
+    @app.post("/api/auth/logout")
+    def auth_logout(request: Request):
+        auth.sign_out(request.cookies.get(COOKIE))
+        res = JSONResponse({"ok": True})
+        res.delete_cookie(COOKIE)
+        return res
+
+    @app.post("/api/auth/password", dependencies=[Depends(_json_only)])
+    def auth_password(req: PasswordReq, request: Request):
+        me = _me(request)
+        auth.verify(me, req.password)
+        auth.set_password(me, req.new, keep_session=request.cookies.get(COOKIE, ""))
+        return {"ok": True}
+
+    @app.post("/api/auth/codes/start", dependencies=[Depends(_json_only)])
+    def auth_codes_start(req: PasswordReq, request: Request):
+        me = _me(request)
+        auth.verify(me, req.password)
+        return JSONResponse(auth.codes_start(me), headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/auth/codes/confirm", dependencies=[Depends(_json_only)])
+    def auth_codes_confirm(req: CodeReq, request: Request):
+        return JSONResponse({"recovery": auth.codes_confirm(_me(request), req.code)}, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/auth/codes/off", dependencies=[Depends(_json_only)])
+    def auth_codes_off(req: PasswordReq, request: Request):
+        me = _me(request)
+        auth.verify(me, req.password)
+        auth.codes_off(me)
+        return {"ok": True}
+
+    @app.post("/api/auth/users/add", dependencies=[Depends(_json_only)])
+    def auth_users_add(req: PasswordReq, request: Request):
+        auth.verify(_me(request), req.password)
+        return {"user": auth.add_user(req.user, req.new)}
+
+    @app.post("/api/auth/users/remove", dependencies=[Depends(_json_only)])
+    def auth_users_remove(req: PasswordReq, request: Request):
+        me = _me(request)
+        auth.verify(me, req.password)
+        if req.user.lower() == me.lower():
+            raise AuthError("You can't remove yourself")
+        auth.remove_user(req.user)
+        return {"ok": True}
 
     @app.get("/health")
     async def health():

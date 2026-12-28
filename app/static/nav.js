@@ -17,6 +17,7 @@
 #top .quota.ok{border-color:#4ade80;color:#4ade80}#top .quota.ok b{color:#4ade80}
 #top .quota.low{border-color:#facc15;color:#facc15}#top .quota.low b{color:#facc15}
 #top .quota.out{border-color:var(--bad);color:var(--bad)}#top .quota.out b{color:var(--bad)}
+#top .tb-meta a{color:var(--acc)}
 #top nav{display:flex;gap:4px;margin-top:12px;border-bottom:1px solid var(--line);overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
 #top nav::-webkit-scrollbar{display:none}
 #top nav a{padding:9px 11px;color:var(--dim);text-decoration:none;font-size:15px;font-weight:600;white-space:nowrap;
@@ -25,6 +26,13 @@
 @media (max-width:400px){#top .tb-brand{font-size:22px;gap:8px}#top .tb-brand img{width:30px;height:30px}
   #top .tb-meta{font-size:11px}#top nav{gap:0;justify-content:space-between}#top nav a{padding:9px 6px;font-size:14px}}
 #top nav a[aria-current=page]{color:var(--acc);border-bottom-color:var(--acc)}`;
+  // A page left open after its sign-in ran out: go and sign in, then come back here.
+  const plainFetch = window.fetch;
+  window.fetch = async (...args) => {
+    const r = await plainFetch(...args);
+    if (r.status === 401) location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
+    return r;
+  };
   const top = document.getElementById("top");
   if (!top) return;
   const style = document.createElement("style");
@@ -33,7 +41,7 @@
   const here = top.dataset.tab;
   top.innerHTML =
     `<div class="tb-bar"><a class="tb-brand" href="/"><img src="/static/icons/icon-192.png" alt=""><span>Spool<em>Switch</em></span></a>` +
-    `<div class="tb-meta"><span class="quota" id="topQuota" hidden></span><span id="topVer"></span></div></div>` +
+    `<div class="tb-meta"><span class="quota" id="topQuota" hidden></span><span><a href="/account">Account</a> · <span id="topVer"></span></span></div></div>` +
     `<nav>${TABS.map(([k, href, t]) => `<a href="${href}"${k === here ? ' aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
 
   const nav = top.querySelector("nav"), cur = nav.querySelector("[aria-current]");

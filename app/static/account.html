@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e2747">
+<title>SpoolSwitch · Account</title>
+<link rel="icon" href="/static/icons/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<style>
+:root{--bg:#121829;--card:#1c2440;--line:#2d3961;--fg:#eef1f8;--dim:#93a0bf;--acc:#2dd4bf;--hot:#ff7f3f;--warn:#f5a524;--bad:#ff8a8a}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;max-width:480px;background:linear-gradient(160deg,#212d4f,#121829 340px) no-repeat,var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif;padding:16px max(12px,env(safe-area-inset-right)) 40px}
+button{font:inherit;font-weight:600;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#0e1424}
+button:disabled{opacity:.5}
+form>button.pri{width:100%;padding:12px}
+label{display:block;font-size:14px;color:var(--dim);margin-bottom:12px}
+input{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 11px;width:100%;margin-top:4px}
+input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--acc);flex:none}
+label.ck{display:flex;gap:9px;align-items:center;color:var(--fg);font-size:15px;margin-bottom:14px}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.card h2{font-size:16px;margin:0}
+.hint{color:var(--dim);font-size:14px;margin:8px 0 0}
+.err{color:var(--bad);font-size:15px;margin:10px 0 0}.err:empty{display:none}
+.code{font-size:24px;text-align:center;letter-spacing:6px}
+.r{display:flex;justify-content:space-between;align-items:center;gap:10px}.r>button{padding:7px 12px;font-size:14px}
+.on{color:#4ade80;font-size:14px}
+.card form,.box{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}
+.u{display:flex;justify-content:space-between;align-items:center;margin-top:10px}.u button{padding:5px 10px;font-size:14px}
+.qr{display:block;width:216px;max-width:100%;margin:10px auto;border-radius:8px}
+.rec{font:18px/1.7 ui-monospace,monospace;columns:2;margin:10px 0;padding:0;list-style:none;text-align:center}
+.key{font-family:ui-monospace,monospace;color:var(--fg);user-select:all}
+</style>
+</head>
+<body>
+<div id="top" data-tab="account"></div><script src="/static/nav.js?v=2"></script>
+<main id="main"></main>
+<p class="hint" id="msg" role="status"></p>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const OPEN = `<div class="card"><h2>Works without signing in</h2><p class="hint">The OrcaSlicer plugin and the Thingport tools. They can read spools and slots, not change them.</p></div>`;
+const NEW = 'type="password" autocomplete="new-password" minlength="8" required';
+const OWN = '<label>Your password<input name="password" type="password" autocomplete="current-password" required></label>';
+let me = {}, open = '';                     // open: which form is showing
+
+async function api(path, body) {
+  const r = await fetch('/api/auth/' + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {cache: 'no-store'});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : r.statusText || 'That didn\'t work');
+  return j;
+}
+const form = (id, inner, button) => open === id ? `<form data-f="${id}">${inner}<button class="pri">${button}</button><p class="err" role="alert"></p></form>` : '';
+const btn = (id, text, pri) => `<button data-o="${id}" class="${pri ? 'pri' : ''}" aria-expanded="${open === id}">${open === id ? 'Cancel' : text}</button>`;
+
+function draw() {
+  if (!me.enabled) {
+    $('#main').innerHTML = `<div class="card"><h2>Turn the login on</h2>
+      <p class="hint">Make the first user. From then on, every device has to sign in once.</p>
+      <form data-f="setup"><label>User name<input name="user" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+      <label>Password, at least 8 characters<input name="password" ${NEW}></label><label>Password again<input name="again" ${NEW}></label>
+      <button class="pri">Turn on</button><p class="err" role="alert"></p></form></div>${OPEN}`;
+    return;
+  }
+  $('#main').innerHTML = `
+  <div class="card"><div class="r"><div><h2>${esc(me.user)}</h2><span class="on">Signed in</span></div><button id="out">Sign out</button></div></div>
+  <div class="card"><div class="r"><h2>Password</h2>${btn('password', 'Change')}</div>
+    ${form('password', `${OWN}<label>New password, at least 8 characters<input name="new" ${NEW}></label><label>New password again<input name="again" ${NEW}></label>
+      <p class="hint" style="margin:0 0 12px">Your other devices are signed out.</p>`, 'Change password')}</div>
+  <div class="card" id="codes"><div class="r"><h2>Authenticator codes</h2>${me.codes ? btn('off', 'Turn off') : btn('start', 'Turn on', true)}</div>
+    <p class="hint">${me.codes ? `<span class="on">On.</span> Recovery codes left: ${me.recovery_left}. For new ones, turn codes off and on again.`
+      : 'Off. Optional: asks for a 6-digit code when you sign in on a new device.'}</p>
+    ${form('start', OWN, 'Next')}${form('off', OWN, 'Turn codes off')}</div>
+  <div class="card"><div class="r"><h2>Users</h2>${btn('add', 'Add user')}</div>
+    ${me.users.map(u => `<div class="u"><span>${esc(u)}</span>${u === me.user ? '<span class="hint" style="margin:0">you</span>'
+      : `<button data-o="rm:${esc(u)}" aria-label="Remove ${esc(u)}">${open === 'rm:' + u ? 'Cancel' : 'Remove'}</button>`}</div>${form('rm:' + u, OWN, `Remove ${esc(u)}`)}`).join('')}
+    ${form('add', `<label>New user's name<input name="user" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+      <label>New user's password, at least 8 characters<input name="new" ${NEW}></label>${OWN}`, 'Add user')}</div>${OPEN}`;
+}
+async function load() { me = await api('me'); open = ''; draw(); }
+
+$('#main').onclick = async e => {
+  const o = e.target.closest('[data-o]');
+  if (o) { open = open === o.dataset.o ? '' : o.dataset.o; $('#msg').textContent = ''; draw(); $('form input')?.focus(); }
+  if (e.target.id === 'out') { await api('logout', {}); location.href = '/login'; }
+  if (e.target.id === 'done') { await load(); $('#msg').textContent = 'Authenticator codes are on.'; }
+};
+$('#main').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, v = Object.fromEntries(new FormData(f)), err = f.querySelector('.err'), b = f.querySelector('.pri'), id = f.dataset.f;
+  err.textContent = '';
+  if ('again' in v && v.again !== (v.new ?? v.password)) { err.textContent = 'The two passwords are not the same.'; return; }
+  b.disabled = true;
+  try {
+    let done = '';
+    if (id === 'setup') { await api('setup', v); done = 'The login is on. Sign in once on each of your other devices.'; }
+    else if (id === 'password') { await api('password', v); done = 'Password changed.'; }
+    else if (id === 'off') { await api('codes/off', v); done = 'Authenticator codes are off.'; }
+    else if (id === 'add') { await api('users/add', v); done = `Added ${v.user}.`; }
+    else if (id.startsWith('rm:')) { await api('users/remove', {...v, user: id.slice(3)}); done = `Removed ${id.slice(3)}.`; }
+    else if (id === 'start') {
+      const s = await api('codes/start', v);
+      $('#codes').innerHTML = `<h2>Authenticator codes</h2><p class="hint">1. Scan this with your authenticator app. ${window.Android ? '' : `Is it on this phone? <a href="${esc(s.uri)}" style="color:var(--acc)">Open it here</a>.`}</p>
+        <img class="qr" src="${s.qr}" alt="QR code for the authenticator app"><p class="hint">Or type this key: <span class="key">${esc(s.secret)}</span></p>
+        <form data-f="confirm"><label>2. The 6 digits it shows<input class="code" name="code" inputmode="numeric" autocomplete="one-time-code" required></label>
+        <button class="pri">Turn on</button><p class="err" role="alert"></p></form>`;
+      $('#codes input').focus(); return;
+    } else if (id === 'confirm') {
+      const s = await api('codes/confirm', v);
+      $('#codes').innerHTML = `<h2>Save your recovery codes</h2><p class="hint">Each one signs you in once if you lose your phone. They aren't shown again.</p>
+        <ul class="rec">${s.recovery.map(c => `<li>${esc(c)}</li>`).join('')}</ul><button class="pri" id="done" style="width:100%">I saved them</button>`;
+      return;
+    }
+    await load(); $('#msg').textContent = done;
+  } catch (x) { err.textContent = x.message; }
+  b.disabled = false;
+};
+load().catch(e => { $('#msg').textContent = e.message; });
+</script>
+</body>
+</html>
