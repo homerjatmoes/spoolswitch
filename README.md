@@ -199,4 +199,12 @@ Run **Plugins > Run > SpoolSwitch Slots: Load printer slots**. It reads `GET /ap
 
 Limits: the plate must already have as many filament slots as the printer (OrcaSlicer's plugin API can't add slots or set a slot's color; the color comes from the preset). Usage accounting stays with Moonraker/Spoolman: the plugin never books usage.
 
+**Temperatures:** a spool uses its Spoolman filament's own "Extruder temp" and "Bed temp". Where those are empty, it uses the known-good temperatures for its material from `material_temps` in `config.yaml` (restart the stack after a change), and without an entry there OrcaSlicer's generic preset applies. `PLA+` uses the `PLA` entry unless it has its own, and a brand in front makes an exception. The min-max ranges filled in for the spool labels aren't used here.
+
+```yaml
+material_temps:
+  PLA: {nozzle: 215, bed: 60}
+  Bambu Lab ABS: {nozzle: 270, bed: 100}
+```
+
 Automatic run (plugin v0.2.0+; v0.2.1 stops writing cool and engineering plate temperatures): with `auto_run` true (the default, in the Config tab) the plugin loads the slots by itself when you start or open a project and when you switch to a different printer preset, replacing every slot. Set it to false for manual runs only.

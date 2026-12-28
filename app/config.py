@@ -79,6 +79,16 @@ class Settings:
     default_spool_price: float | None = 20.0   # for spools without a price; None = leave them
     log_level: str = "info"
     printers: list[Printer] = field(default_factory=list)
+    # norm(material) or norm(brand + material) -> {"nozzle": C, "bed": C}, for spools without their own temperatures
+    material_temps: dict[str, dict[str, float]] = field(default_factory=dict)
+
+    def temps_for(self, brand: str, material: str) -> dict[str, float]:
+        """Known-good temperatures: brand + material ("Bambu Lab ABS") over material; "PLA+" falls back to "PLA"."""
+        out: dict[str, float] = {}
+        for key in (norm(material).rstrip("+"), norm(material), norm(f"{brand} {material}")):
+            if norm(material):
+                out.update(self.material_temps.get(key, {}))
+        return out
 
 
 def _bool(v: str | None, default: bool) -> bool:
@@ -127,6 +137,29 @@ def load_printers(path: Path) -> list[Printer]:
     return out
 
 
+def load_material_temps(path: Path) -> dict[str, dict[str, float]]:
+    """`material_temps` from config.yaml. A bad entry is skipped with a warning: it must not stop the app."""
+    log = logging.getLogger("spoolswitch")
+    raw = (yaml.safe_load(path.read_text()) or {}).get("material_temps") or {}
+    if not isinstance(raw, dict):
+        log.warning("%s: material_temps must be a list of 'MATERIAL: {nozzle: 000, bed: 00}' lines; ignored", path)
+        return {}
+    out: dict[str, dict[str, float]] = {}
+    for material, temps in raw.items():
+        good: dict[str, float] = {}
+        for key, top in (("nozzle", 500), ("bed", 200)):
+            value = temps.get(key) if isinstance(temps, dict) else None
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= top:
+                good[key] = value
+            elif value is not None:
+                log.warning("%s: material_temps %s: %s %r isn't a temperature; ignored", path, material, key, value)
+        if good:
+            out[norm(str(material))] = good
+        else:
+            log.warning("%s: material_temps %s has no usable nozzle or bed temperature; ignored", path, material)
+    return out
+
+
 def load_settings(env: Mapping[str, str] | None = None, load_config: bool = True) -> Settings:
     e = os.environ if env is None else env
     s = Settings(
@@ -156,4 +189,5 @@ def load_settings(env: Mapping[str, str] | None = None, load_config: bool = True
         raise ValueError("SPOOLMAN_URL is not set - add it to .env, e.g. SPOOLMAN_URL=http://192.168.1.10:7912")
     if load_config:
         s.printers = load_printers(s.config_file)
+        s.material_temps = load_material_temps(s.config_file)
     return s

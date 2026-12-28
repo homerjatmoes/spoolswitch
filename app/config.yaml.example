@@ -27,3 +27,10 @@ printers:
     # no spool claims by Location (slot label -> Spoolman spool id).
     # aliases: [i7-2]
     # slots_fallback: {A: 12, B: 13}
+
+# Optional: temperatures you know work, per material. The OrcaSlicer plugin gets them for spools whose Spoolman
+# filament has no "Extruder temp" / "Bed temp" of its own. Put the brand in front for an exception.
+# Restart the stack after a change.
+# material_temps:
+#   PLA: {nozzle: 215, bed: 60}
+#   Bambu Lab ABS: {nozzle: 270, bed: 100}

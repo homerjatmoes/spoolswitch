@@ -197,3 +197,33 @@ def test_orca_slots(client):
     first = q2["slots"][0]
     assert first["spool_id"] == 1 and first["colors"][0].startswith("#") and first["material"] and first["brand"]
     assert any(s["spool_id"] is None and "colors" not in s for s in q2["slots"] + [x for p in r["printers"] for x in p["slots"]])
+
+
+def test_orca_slots_material_temps(client, settings, world):
+    """Spoolman's own temperature wins, then brand + material, then material; none leaves it to OrcaSlicer."""
+    def slot(sid):
+        printers = client.get("/api/orca/slots").json()["printers"]
+        s = next(x for p in printers for x in p["slots"] if x["spool_id"] == sid)
+        return s["nozzle_temp"], s["bed_temp"]
+    assert slot(1) == (None, None)
+    settings.material_temps = {"petg": {"nozzle": 240, "bed": 75}, "pla": {"nozzle": 215, "bed": 60},
+                               "esunpla": {"nozzle": 205}}
+    assert slot(1) == (240, 75)
+    assert slot(4) == (205, 60)      # the brand's nozzle, the material's bed
+    world.spools[1]["filament"]["settings_extruder_temp"] = 250
+    assert slot(1) == (250, 75)
+
+
+def test_material_temps_config(tmp_path, caplog):
+    from app.config import Settings, load_material_temps
+    f = tmp_path / "config.yaml"
+    f.write_text("printers: []\n")
+    assert load_material_temps(f) == {}
+    f.write_text("material_temps:\n  PLA: {nozzle: 215, bed: 60}\n  Bambu Lab ABS: {nozzle: 270}\n"
+                 "  PETG: {nozzle: hot, bed: 70}\n  TPU: 230\n")
+    s = Settings(material_temps=load_material_temps(f))
+    assert s.temps_for("SUNLU", "PLA+") == {"nozzle": 215, "bed": 60}
+    assert s.temps_for("Bambu Lab", "ABS") == {"nozzle": 270}
+    assert s.temps_for("QIDI", "ABS") == {} and s.temps_for("X", "") == {}
+    assert s.temps_for("X", "PETG") == {"bed": 70}
+    assert "TPU" in caplog.text and "hot" in caplog.text

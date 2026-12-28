@@ -218,13 +218,16 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                 if s:
                     f = s.get("filament") or {}
                     rem = s.get("remaining_weight")
+                    brand = ((f.get("vendor") or {}).get("name") or "").strip()
+                    material = (f.get("material") or "").strip()
+                    known = settings.temps_for(brand, material)
                     item.update({
-                        "brand": ((f.get("vendor") or {}).get("name") or "").strip(),
-                        "material": (f.get("material") or "").strip(),
+                        "brand": brand,
+                        "material": material,
                         "name": (f.get("name") or "").strip(),
                         "colors": spool_colors(s),
-                        "nozzle_temp": f.get("settings_extruder_temp"),
-                        "bed_temp": f.get("settings_bed_temp"),
+                        "nozzle_temp": f.get("settings_extruder_temp") or known.get("nozzle"),
+                        "bed_temp": f.get("settings_bed_temp") or known.get("bed"),
                         "density": f.get("density"),
                         "diameter": f.get("diameter"),
                         "remaining_g": round(rem) if rem is not None else None,
