@@ -1,7 +1,11 @@
-"""QIDI Box RFID tags: which three bytes a spool's tag should hold, as a hex line or an MIFARE Classic Tool dump.
+"""QIDI Box RFID tags: what a spool's tag should hold, as a hex line or an MIFARE Classic Tool dump.
 
-A QIDI Box tag is a MIFARE Classic 1K. Block 4 (sector 1, block 0) holds 16 bytes: byte 0 is the material number,
-byte 1 the color number, byte 2 the maker, the rest zero. The printer (Q2, Plus 5) looks the first two up in tables built
+A QIDI Box tag is a MIFARE Classic 1K and only block 4 (sector 1, block 0) counts. It comes in two formats, told apart by
+byte 2. The exact one has byte 0 the letter and byte 1 the number of a filament ID (QFG00: 47 00), byte 2 10 + the number of
+colors, then each color as RGB. It was seen working on a Plus 5 on 2026-12-28.
+
+The old one, which QIDI's own spools have: byte 0 is the material number, byte 1 the color number (one of 24),
+byte 2 the maker, the rest zero. The printer (Q2, Plus 5) looks the first two up in tables built
 into its firmware, not in its officiall_filas_list.cfg, and calls every tagged spool QIDI. So only the numbers below
 work: a material above 50 is refused, and one the firmware has no entry for is taken for PLA. The material also decides
 how the box dries a filament. Writing the tag itself is done by an app on the phone; Chrome's Web NFC can't talk to MIFARE Classic.
@@ -15,7 +19,8 @@ from . import spool_labels
 from .spoolman import extra_value, spool_colors
 
 COLOR_KEY = "tag_color"                     # Spoolman spool extra field: which color of a multicolor spool goes on its tag
-EXTRA_KEY = "qidi_tag"                      # Spoolman spool extra field: the three bytes written, as hex
+EXTRA_KEY = "qidi_tag"                      # Spoolman spool extra field: the bytes written, as hex without the zeros after them
+COLOR_NEAR = 5.0                            # delta E below which two colors look the same on the printer's screen
 COLOR_FAR = 20.0                            # delta E above which the palette color is a poor stand-in
 GRAY = 12.0                                 # chroma below which a color counts as black, white or gray
 TRAILER = "FFFFFFFFFFFFFF078069FFFFFFFFFFFF"   # factory sector trailer: both keys FF.., standard access bits
@@ -30,6 +35,13 @@ MATERIALS = {
     24: "UltraPA", 25: "PA6-CF", 26: "UltraPA-CF25", 27: "PA12-CF", 30: "PAHT-CF", 31: "PAHT-GF", 32: "Support For PAHT",
     33: "Support For PET/PA", 34: "PC/ABS-FR", 36: "PEBA", 37: "PET-CF", 38: "PET-GF", 39: "PETG Basic", 40: "PETG-Tough",
     41: "PETG Rapido", 42: "PETG-CF", 43: "PETG-GF", 44: "PPS-CF", 45: "PETG Translucent", 46: "PPS-GF", 49: "TPU-Aero", 50: "TPU 95A-HF"}
+# The ID the firmware itself turns each number into, so both formats give the same slot label, temperatures and drying.
+# Each is in the filament lists of both the Q2 and the Plus 5.
+CODES = {
+    1: "A02", 2: "A01", 3: "A04", 4: "A05", 5: "A50", 6: "A16", 7: "A00", 8: "A03", 11: "B54", 12: "B50", 13: "B55", 14: "B53", 15: "U02",
+    18: "B01", 19: "B02", 20: "B51", 24: "N20", 25: "N05", 26: "N21", 27: "N12", 30: "N04", 31: "N14", 32: "S03", 33: "S01", 34: "C02",
+    36: "U03", 37: "T01", 38: "T02", 39: "G00", 40: "G03", 41: "G02", 42: "G50", 43: "G51", 44: "P01", 45: "G04", 46: "P02", 49: "U00", 50: "U01"}
+CODES = {n: f"{ord(c[0]):02X}{int(c[1:]):02X}" for n, c in CODES.items()}     # as on the tag: "G00" is 4700
 COLORS = {
     1: "FAFAFA", 2: "060606", 3: "D9E3ED", 4: "5CF30F", 5: "63E492", 6: "2850FF", 7: "FE98FE", 8: "DFD628",
     9: "228332", 10: "99DEFF", 11: "1714B0", 12: "CEC0FE", 13: "CADE4B", 14: "1353AB", 15: "5EA9FD", 16: "A878FF",
@@ -39,8 +51,21 @@ VENDORS = {0: "Generic", 1: "QIDI"}
 NUMBER = {name: n for n, name in MATERIALS.items()}
 
 
+def exact_parts(written: str) -> tuple[str, list[str]] | None:
+    """(material code, colors) of a tag in the exact format; None if it isn't one."""
+    w = (written or "").upper()
+    if not re.fullmatch(r"(?:[0-9A-F]{6}){2,5}", w):
+        return None
+    letter, number, count = bytes.fromhex(w[:6])
+    if not (0x41 <= letter <= 0x5A and number <= 99 and count == 0x10 + len(w) // 6 - 1):
+        return None
+    return w[:4], [w[i:i + 6] for i in range(6, len(w), 6)]
+
+
 def readable(written: str) -> bool:
-    """Whether the printer understands three bytes. A maker of 16 and up means another tag layout to it."""
+    """Whether the printer understands what was written, in either format."""
+    if len(written) != 6:
+        return exact_parts(written) is not None
     m, c, v = bytes.fromhex(written)
     return m in MATERIALS and c in COLORS and v < 16
 
@@ -119,6 +144,9 @@ def tag_color(spool: dict) -> str:
         on_tag = next((c for c in colors if nearest_color(c)[0] == int(written[2:4], 16)), None)
         if on_tag:
             return on_tag
+    exact = exact_parts(written)
+    if exact and exact[1][0] in colors:
+        return exact[1][0]
     return next((c for c in colors if math.hypot(*_lab(c)[1:]) > GRAY), colors[0])
 
 
@@ -179,7 +207,11 @@ def tag_hex(material: int, color: int, vendor: int) -> str:
     return f"{material:02X}{color:02X}{vendor:02X}" + "00" * 13
 
 
-def mct_dump(material: int, color: int, vendor: int) -> str:
+def exact_hex(material: int, rgb: str) -> str:
+    return f"{CODES[material]}11{rgb.upper()}" + "00" * 10
+
+
+def mct_dump(written: str) -> str:
     """An MIFARE Classic Tool dump (.mct) of a blank 1K tag with block 4 set. Block 0 is left zero: MCT doesn't
     write it, and it holds the tag's own UID. The trailers are the factory ones, so use it on tags that still have them."""
     lines = []
@@ -187,7 +219,7 @@ def mct_dump(material: int, color: int, vendor: int) -> str:
         lines.append(f"+Sector: {sector}")
         blocks = ["00" * 16] * 3
         if sector == 1:
-            blocks[0] = tag_hex(material, color, vendor)
+            blocks[0] = written.upper().ljust(32, "0")
         lines += blocks + [TRAILER]
     return "\n".join(lines) + "\n"
 
@@ -197,6 +229,7 @@ def suggest(spool: dict, tdfp_color: str = "") -> dict:
     f = spool.get("filament") or {}
     lb = spool_labels.from_spool(spool, tdfp_color)
     notes: list[str] = []
+    old_notes: list[str] = []                   # only about the old format
 
     mat, why, warning = pick_material(f.get("material") or "", f"{lb['material']} {f.get('name') or ''}")
     if mat is None or warning:
@@ -210,25 +243,33 @@ def suggest(spool: dict, tdfp_color: str = "") -> dict:
         if len(colors) > 1:
             notes.append(f"several colors: #{rgb} is used")
         if de > COLOR_FAR:
-            notes.append(f"nearest palette color is far off (ΔE {de:.0f})")
+            old_notes.append(f"nearest palette color is far off (ΔE {de:.0f})")
     else:
         notes.append("no color in Spoolman")
 
     brand = (f.get("vendor") or {}).get("name") or ""
     ven = 1 if brand.lower().startswith("qidi") else 0          # the printer calls both QIDI
 
-    best = None
+    best = exact = None
     if None not in (mat, col):
-        best = tag_hex(mat, col, ven)
+        best, exact = tag_hex(mat, col, ven), exact_hex(mat, rgb)
     return {"material": mat, "material_why": why, "color": col, "color_rgb": rgb,
             "choices": {c: nearest_color(c)[0] for c in dict.fromkeys(x.lstrip("#")[:6] for x in colors)}, "delta_e": None if de is None else round(de, 1),
-            "vendor": ven, "brand": brand, "hex": best, "notes": notes}
+            "vendor": ven, "brand": brand, "hex": best, "exact": exact, "notes": notes, "old_notes": old_notes}
 
 
 def state(written: str, tag: dict) -> str:
-    """How a tag that was written compares: "" nothing written, "unreadable" to the printer, "other" material or color, "ok"."""
-    if not re.fullmatch(r"[0-9A-Fa-f]{6}", written or ""):
+    """How a tag that was written compares: "" nothing written, "unreadable" to the printer, "other" material or color,
+    "close" when it is right but its old format shows a color that can be told from the spool's, "ok"."""
+    if not re.fullmatch(r"(?:[0-9A-Fa-f]{6}){1,5}", written or ""):
         return ""
     if not readable(written):
         return "unreadable"
-    return "ok" if tag["hex"] and tag["hex"][:4] == written[:4].upper() else "other"
+    if not tag["hex"]:
+        return "other"
+    exact = exact_parts(written)
+    if exact:
+        return "ok" if exact[0] == CODES[tag["material"]] and delta_e(exact[1][0], tag["color_rgb"]) < COLOR_NEAR else "other"
+    if tag["hex"][:4] != written[:4].upper():
+        return "other"
+    return "ok" if tag["delta_e"] < COLOR_NEAR else "close"

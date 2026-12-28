@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from app.qidi_tags import (COLORS, MATERIALS, TRAILER, delta_e, mct_dump, nearest_color, pick_material, readable, state,
+from app.qidi_tags import (CODES, exact_parts, COLORS, MATERIALS, TRAILER, delta_e, mct_dump, nearest_color, pick_material, readable, state,
                            suggest, tag_hex)
 from tests.conftest import mk_spool
 
@@ -11,7 +11,7 @@ from tests.conftest import mk_spool
 def test_bytes_match_a_real_tag():
     # Block 4 and the whole dump of a tag written by the real tag app: material 2, color 7, vendor 2.
     assert tag_hex(2, 7, 2) == "02070200000000000000000000000000"
-    lines = mct_dump(2, 7, 2).splitlines()
+    lines = mct_dump("020702").splitlines()
     assert len(lines) == 16 * 5 and lines[0] == "+Sector: 0"
     assert lines[5] == "+Sector: 1" and lines[6] == "02070200000000000000000000000000"
     assert lines[7] == lines[8] == "00" * 16 and lines[9] == TRAILER == "FFFFFFFFFFFFFF078069FFFFFFFFFFFF"
@@ -76,6 +76,7 @@ def test_only_numbers_the_printer_knows():
 def test_suggest():
     t = suggest(mk_spool(7, "Polymaker", "PLA", "Matte Sakura Pink", "FE98FE"))
     assert (t["material"], t["color"], t["vendor"], t["hex"]) == (2, 7, 0, tag_hex(2, 7, 0)) and t["notes"] == []
+    assert t["exact"] == "410111FE98FE" + "0" * 20
     assert suggest(mk_spool(8, "QIDI", "ABS", "Black", "000000"))["hex"][:6] == "0B0201"
     for material in ("PCTG", "Nylon", "PC", "PVA"):
         t = suggest(mk_spool(9, "Overture", material, "Black", "000000"))
@@ -92,14 +93,25 @@ def test_suggest():
 
 def test_far_color_is_flagged():
     t = suggest(mk_spool(11, "Polymaker", "PLA", "Teal", "004040"))
-    assert t["delta_e"] > 20 and any("far off" in n for n in t["notes"])
+    assert t["delta_e"] > 20 and any("far off" in n for n in t["old_notes"]) and t["notes"] == []
 
 
 @pytest.mark.parametrize("written,want", [
     ("", ""), ("junk", ""), ("0B0200", "ok"), ("0b0202", "ok"),       # another maker below 16 makes no difference
-    ("330202", "unreadable"), ("0B0211", "unreadable"), ("0E0200", "other"), ("0B0600", "other")])
+    ("330202", "unreadable"), ("0B0211", "unreadable"), ("0E0200", "other"), ("0B0600", "other"),
+    ("423611000000", "ok"), ("423611050505", "ok"), ("423611FF0000", "other"), ("470011000000", "other"), ("423612000000", "unreadable")])
 def test_state_of_a_written_tag(written, want):
     assert state(written, suggest(mk_spool(5, "Polymaker", "ABS", "Black", "000000"))) == want
+
+
+def test_both_formats():
+    assert set(CODES) == set(MATERIALS) and len(set(CODES.values())) == len(CODES)
+    assert CODES[39] == "4700" and CODES[1] == "4102" and CODES[45] == "4704" and CODES[12] == "4232"       # G00, A02, G04, B50
+    assert exact_parts("47001166704e") == ("4700", ["66704E"]) and exact_parts("475A12000000FFFFFF") == ("475A", ["000000", "FFFFFF"])
+    assert exact_parts("270200") is None and exact_parts("276411000000") is None and exact_parts("476411000000") is None
+    olive = suggest(mk_spool(5, "3D-Fuel", "PCTG", "Olive", "66704E"))
+    assert olive["exact"] == "47001166704E" + "0" * 20                                    # the tag that worked on the Plus 5
+    assert state("270900", olive) == "close" and state("47001166704E", olive) == "ok"
 
 
 # ---- web --------------------------------------------------------------------------------
@@ -113,22 +125,23 @@ def test_tags_api(client, world):
 
 
 def test_tags_mct_download(client):
-    r = client.get("/tags/spool/7.mct?m=2&c=7&v=2")
+    r = client.get("/tags/spool/7.mct?value=020702")
     assert r.status_code == 200
     assert r.headers["content-disposition"] == 'attachment; filename="spool-7-020702.mct"'
     assert r.headers["content-type"] == "application/octet-stream"          # text/plain makes Chrome save it as .mct.txt
-    assert r.text == mct_dump(2, 7, 2) and "02070200000000000000000000000000" in r.text
-    assert client.get("/tags/spool/7.mct?m=300&c=7&v=2").status_code == 400
+    assert r.text == mct_dump("020702") and "02070200000000000000000000000000" in r.text
+    assert client.get("/tags/spool/7.mct?value=330702").status_code == 400
+    assert "47001166704E00000000000000000000\n" in client.get("/tags/spool/7.mct?value=47001166704E").text
 
 
 def test_mark_written(client, world):
-    r = client.post("/api/tags/1/written", json={"material": 39, "color": 2, "vendor": 2})
+    r = client.post("/api/tags/1/written", json={"value": "270202"})
     assert r.json() == {"written": "270202"}
     assert "qidi_tag" in world.fields and json.loads(world.spools[1]["extra"]["qidi_tag"]) == "270202"
     row = next(s for s in client.get("/api/tags").json()["spools"] if s["id"] == 1)
     assert row["written"] == "270202" and row["state"] == "ok"
-    assert client.post("/api/tags/1/written", json={"material": 1, "color": 1, "vendor": 999}).status_code == 400
-    assert client.post("/api/tags/1/written", json={"material": 51, "color": 1, "vendor": 0}).status_code == 400
+    assert client.post("/api/tags/1/written", json={"value": "0101"}).status_code == 400
+    assert client.post("/api/tags/1/written", json={"value": "330100"}).status_code == 400
 
 
 def test_tags_page(client):

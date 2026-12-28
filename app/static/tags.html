@@ -48,8 +48,9 @@ select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--li
 </head>
 <body>
 <div id="top" data-tab="tags"></div><script src="/static/nav.js?v=2"></script>
+<script src="/static/qidi.js?v=1"></script>
 <div id="res" class="res" hidden role="status" aria-live="polite"></div>
-<p class="hint">Works out what a QIDI Box tag should hold for each spool: the closest material and color the printer knows. The printer
+<p class="hint">Works out what a QIDI Box tag should hold for each spool: the closest material the printer knows, and the spool's color. The printer
 calls every tagged spool QIDI, and uses the material for loading and drying. Copy the hex line into <b>MIFARE Classic Tool</b> (Write Block,
 sector 1 block 0) and tap the tag, or download a <code>.mct</code> dump. Chrome can't write these tags itself.</p>
 <p class="msg" id="msg" role="status">Loading…</p>
@@ -59,7 +60,10 @@ sector 1 block 0) and tap the tag, or download a <code>.mct</code> dump. Chrome 
     <input type="search" id="q" placeholder="Search brand, type, color, number" aria-label="Search spools">
     <button id="readBtn" hidden>Read tag</button>
     <div class="seg" id="filter" role="group" aria-label="Show">
-      <button data-f="todo" aria-pressed="true">To write</button><button data-f="redo" aria-pressed="false">Rewrite</button><button data-f="warn" aria-pressed="false">Check</button><button data-f="all" aria-pressed="false">All</button>
+      <button data-f="todo" aria-pressed="true">To write</button><button data-f="redo" aria-pressed="false">Rewrite</button><button data-f="close" aria-pressed="false">Close color</button><button data-f="warn" aria-pressed="false">Check</button><button data-f="all" aria-pressed="false">All</button>
+    </div>
+    <div class="seg" id="format" role="group" aria-label="Color on the tag">
+      <button data-x="1">Exact color</button><button data-x="">Closest of 24</button>
     </div>
   </div>
   <p class="hint" id="count"></p>
@@ -84,18 +88,20 @@ const inApp = () => !!(window.Android && window.Android.writeTag);
 const PAGE = 40;
 
 // What a spool's tag currently says: the suggestion unless the user changed a picker on this page.
-const cur = s => s.pick || (s.tag.hex ? {m: s.tag.material, c: s.tag.color, v: s.tag.vendor} : null);
-const line = p => p ? `${hex2(p.m)}${hex2(p.c)}${hex2(p.v)}` + '00'.repeat(13) : '';
-const bytes = p => p ? `${hex2(p.m)}${hex2(p.c)}${hex2(p.v)}` : '';
+const cur = s => s.pick || (s.tag.hex ? {m: s.tag.material, c: s.tag.color, v: s.tag.vendor, x: s.tag.color_rgb} : null);
+const bytes = p => !p ? '' : exact ? `${cfg.codes[p.m]}11${p.x}` : `${hex2(p.m)}${hex2(p.c)}${hex2(p.v)}`;
+const line = p => bytes(p).padEnd(32, '0');
+const notes = s => s.pick ? [] : exact ? s.tag.notes : [...s.tag.notes, ...s.tag.old_notes];
 const state = s => { const p = cur(s);
-  if (s.written) return (s.pick ? s.written === bytes(p) : s.state === 'ok') ? 'done' : 'redo';
+  if (s.written && s.pick) return s.written === bytes(p) ? 'done' : 'redo';
+  if (s.written) return s.state === 'ok' ? 'done' : s.state === 'close' ? (exact ? 'close' : 'done') : 'redo';
   if (!p) return 'warn';
-  return s.tag.notes.length && !s.pick ? 'warn' : 'todo'; };
+  return notes(s).length ? 'warn' : 'todo'; };
 
 function visible() {
   const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
   return spools.filter(s => words.every(w => s.find.includes(w)) &&
-    (filter === 'all' || (filter === 'todo' ? state(s) !== 'done' || recent.has(s.id) : state(s) === filter)));
+    (filter === 'all' || (filter === 'todo' ? !['done', 'close'].includes(state(s)) || recent.has(s.id) : state(s) === filter)));
 }
 function sw(c) { return `<span class="sw" style="background:#${esc(c)}"></span>`; }
 function card(s) {
@@ -104,19 +110,19 @@ function card(s) {
   const picks = open.has(s.id) ? `<div class="edit">
       <label>Material<select data-k="m">${Object.entries(cfg.materials).map(([n, name]) =>
         `<option value="${n}"${p && +n === p.m ? ' selected' : ''}>${n} · ${esc(name)}</option>`).join('')}</select></label>
-      <label>Color<select data-k="c">${Object.entries(cfg.colors).map(([n, h]) =>
+      ${exact ? `<label>Color<input type="color" data-k="x" value="#${p ? p.x : '000000'}"></label>` : `<label>Color<select data-k="c">${Object.entries(cfg.colors).map(([n, h]) =>
         `<option value="${n}"${p && +n === p.c ? ' selected' : ''}>${n} · #${h}</option>`).join('')}</select></label>
       <label>Vendor<select data-k="v">${Object.entries(cfg.vendors).map(([n, name]) =>
-        `<option value="${n}"${p && +n === p.v ? ' selected' : ''}>${n} · ${esc(name)}</option>`).join('')}</select></label></div>` : '';
-  const status = s.written ? (state(s) === 'done' ? `<span class="ok">✓ written (${s.written})</span>`
+        `<option value="${n}"${p && +n === p.v ? ' selected' : ''}>${n} · ${esc(name)}</option>`).join('')}</select></label>`}</div>` : '';
+  const status = s.written ? (st === 'done' ? `<span class="ok">✓ written (${s.written})</span>` : st === 'close' ? `<span class="ok">✓ written, shows as #${esc(cfg.colors[parseInt(s.written.slice(2, 4), 16)])}. Write it again for the exact color</span>`
       : `<span class="note">${s.state === 'unreadable' ? 'The printer can\'t read this tag' : 'Written with another material or color'} (${s.written})${p ? ': write it again' : ''}</span>`) : '';
   return `<div class="card sp" data-id="${s.id}">
     <div class="head">${sw(s.color.replace('#', '').slice(0, 6) || '333')}<b>#${s.id} ${esc(s.brand)} ${esc(s.name)}<small>${esc(s.type)}${s.location ? ' · ' + esc(s.location) : ''}</small></b></div>
-    <div class="pick">${p ? `<span class="v">${p.m} · ${esc(mname)}</span><span class="v">${sw(cfg.colors[p.c] || '333')}${p.c} · #${esc(cfg.colors[p.c] || '?')}</span><span class="v">${p.v} · ${esc(vname)}</span>`
-       : '<span class="note">can\'t pick a tag yet: choose below</span>'}${t.delta_e != null && !s.pick ? `<small>ΔE ${t.delta_e}</small>` : ''}</div>
+    <div class="pick">${p ? `<span class="v">${p.m} · ${esc(mname)}</span>${exact ? `<span class="v">${sw(p.x)}#${esc(p.x)}</span>` : `<span class="v">${sw(cfg.colors[p.c] || '333')}${p.c} · #${esc(cfg.colors[p.c] || '?')}</span><span class="v">${p.v} · ${esc(vname)}</span>`}`
+       : '<span class="note">can\'t pick a tag yet: choose below</span>'}${!exact && t.delta_e != null && !s.pick ? `<small>ΔE ${t.delta_e}</small>` : ''}</div>
     ${picks}
-    ${p ? `<div class="hex" data-copy><b>${bytes(p)}</b>${'00'.repeat(13)}</div>` : ''}
-    ${(s.pick ? [] : t.notes).map(n => `<div class="note">${esc(n)}</div>`).join('')}
+    ${p ? `<div class="hex" data-copy><b>${bytes(p)}</b>${line(p).slice(bytes(p).length)}</div>` : ''}
+    ${notes(s).map(n => `<div class="note">${esc(n)}</div>`).join('')}
     ${writing === s.id ? `<div class="msg"><b>${esc(wmsg)}</b></div>` : ''}
     <div class="row">${p && inApp() ? (writing === s.id ? '<button data-act="cancel">Cancel</button>' : '<button class="pri" data-act="write">Write tag</button>') : ''}${p ? `<button${inApp() ? '' : ' class="pri"'} data-act="copy">Copy hex</button><button data-act="mct">.mct</button>` : ''}
       <button data-act="edit">${open.has(s.id) ? 'Done' : 'Change'}</button>${p ? '<button data-act="mark">Mark written</button>' : ''} ${status}</div></div>`;
@@ -124,7 +130,8 @@ function card(s) {
 function render() {
   const list = visible();
   $('#count').textContent = `${list.length} spool${list.length === 1 ? '' : 's'}` +
-    (filter === 'todo' ? ' not yet written' : filter === 'warn' ? ' to check' : filter === 'redo' ? ' with a tag to write again' : '');
+    (filter === 'todo' ? ' not yet written' : filter === 'warn' ? ' to check' : filter === 'redo' ? ' with a tag to write again' : filter === 'close' ? ' whose tag works but shows the closest of 24 colors' : '');
+  document.querySelectorAll('#format button').forEach(b => b.setAttribute('aria-pressed', !!b.dataset.x === exact));
   $('#list').innerHTML = list.slice(0, shown).map(card).join('') || '<p class="hint">Nothing here.</p>';
   $('#more').hidden = list.length <= shown;
 }
@@ -132,12 +139,13 @@ async function load() {
   const r = await api('/api/tags');
   cfg = r.cfg;
   $('#msg').hidden = true; $('#main').hidden = false; $('#readBtn').hidden = !inApp();
-  spools = r.spools.map(s => ({...s, find: `#${s.id} ${s.brand} ${s.type} ${s.name} ${s.location}`.toLowerCase()}));
+  const picks = Object.fromEntries(spools.map(s => [s.id, s.pick]));
+  spools = r.spools.map(s => ({...s, pick: picks[s.id], find: `#${s.id} ${s.brand} ${s.type} ${s.name} ${s.location}`.toLowerCase()}));
   render();
 }
 // The file is built here, with its name set, so a proxy or the browser can't turn it into .mct.txt.
 async function saveMct(id, p) {
-  const r = await fetch(`/tags/spool/${id}.mct?m=${p.m}&c=${p.c}&v=${p.v}`);
+  const r = await fetch(`/tags/spool/${id}.mct?value=${bytes(p)}`);
   if (!r.ok) throw new Error('Could not make the dump');
   const blob = new Blob([await r.text()], {type: 'application/octet-stream'});
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `spool-${id}-${bytes(p)}.mct`;
@@ -168,14 +176,18 @@ $('#list').onclick = async e => {
   if (b.dataset.act === 'mct') { const p = cur(s); try { await saveMct(s.id, p); } catch (err) { banner('err', err.message); } }
   if (b.dataset.act === 'edit') { open.has(s.id) ? open.delete(s.id) : open.add(s.id); render(); }
   if (b.dataset.act === 'copy') { b.textContent = (await copy(line(cur(s)))) ? 'Copied ✓' : 'Copy failed'; setTimeout(() => b.textContent = 'Copy hex', 1500); }
-  if (b.dataset.act === 'mark') { const p = cur(s); b.disabled = true;
-    try { const r = await api(`/api/tags/${s.id}/written`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({material: p.m, color: p.c, vendor: p.v})}); s.written = r.written; s.state = s.tag.hex && s.tag.hex.startsWith(r.written) ? 'ok' : 'other'; render();
+  if (b.dataset.act === 'mark') { b.disabled = true;
+    try { await written(s.id, bytes(cur(s)));
     } catch (err) { b.disabled = false; alert(err.message); } }
 };
-$('#list').onchange = e => { const sel = e.target.closest('select[data-k]'); if (!sel) return;
-  const s = spools.find(x => x.id === +sel.closest('.sp').dataset.id), p = {...(cur(s) || {m: 1, c: 1, v: 0})};
-  p[sel.dataset.k] = +sel.value; s.pick = p; render(); };
+$('#format').onclick = e => { const b = e.target.closest('[data-x]'); if (b && writing === null) { setExact(!!b.dataset.x); render(); } };
+async function written(id, value) {
+  await api(`/api/tags/${id}/written`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({value})});
+  await load();
+}
+$('#list').onchange = e => { const sel = e.target.closest('[data-k]'); if (!sel) return;
+  const s = spools.find(x => x.id === +sel.closest('.sp').dataset.id), p = {...(cur(s) || {m: 7, c: 1, v: 0, x: (s.tag.color_rgb || 'FAFAFA')})};
+  p[sel.dataset.k] = sel.dataset.k === 'x' ? sel.value.slice(1).toUpperCase() : +sel.value; s.pick = p; render(); };
 // The Android app calls this while a write is waiting: state is waiting, ok, error or info.
 window.onTagStatus = async (state, msg) => {
   if (state === 'info') { banner('info', msg); return; }
@@ -186,8 +198,7 @@ window.onTagStatus = async (state, msg) => {
     const s = spools.find(x => x.id === writing), p = s && cur(s);
     let saved = 'Spoolman updated.';
     if (p) {
-      try { const r = await api(`/api/tags/${s.id}/written`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({material: p.m, color: p.c, vendor: p.v})}); s.written = r.written; s.state = s.tag.hex && s.tag.hex.startsWith(r.written) ? 'ok' : 'other'; recent.add(s.id); }
+      try { recent.add(s.id); await written(s.id, bytes(p)); }
       catch (err) { saved = 'But Spoolman could not be updated: ' + err.message; }
     }
     banner('ok', `✓ Tag written: #${s.id} ${s.brand} ${s.name}`.trim(), `${msg}. ${saved}`);
@@ -202,11 +213,8 @@ $('#readBtn').onclick = () => { if (reading) { window.Android.cancel(); reading 
 window.onTagRead = (uid, block, err) => {
   reading = false;
   if (!block) { banner('err', err || 'Could not read the tag.'); return; }
-  const m = parseInt(block.slice(0, 2), 16), c = parseInt(block.slice(2, 4), 16), v = parseInt(block.slice(4, 6), 16);
   const blank = /^0+$/.test(block);
-  const name = blank ? 'Blank tag (nothing written)' :
-    `${cfg.materials[m] || 'material ' + m} · color ${c} #${cfg.colors[c] || '?'}` + (cfg.materials[m] && cfg.colors[c] && v < 16 ? '' : " · the printer can't read this tag");
-  const key = block.slice(0, 6);
+  const key = qidiValue(block), name = blank ? 'Blank tag (nothing written)' : qidiHolds(key);
   const same = spools.filter(s => s.written === key || (!s.written && bytes(cur(s)) === key)).slice(0, 6);
   banner('ok', 'Tag: ' + name, `${key}  ·  tag ${uid}` + (same.length && !blank ? `  ·  matches ${same.map(s => '#' + s.id + (s.written ? '' : '?')).join(', ')}` : ''));
 };

@@ -56,9 +56,7 @@ class LinkPair(BaseModel):
 
 
 class TagBytes(BaseModel):
-    material: int
-    color: int
-    vendor: int
+    value: str                     # what a QIDI tag holds, as hex without the zeros after it
 
 
 class StockItem(BaseModel):
@@ -70,7 +68,7 @@ class StockItem(BaseModel):
 class TagWritten(BaseModel):
     uid: str
     kind: str                      # qidi or creality
-    value: str                     # the three QIDI bytes as hex, or the Creality material code
+    value: str                     # the QIDI bytes as hex, or the Creality material code
     color: str = ""                # RRGGBB: which color of a multicolor spool was written
 
 
@@ -794,7 +792,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         return Response(labels.label_thermal(url, p.label, p.labels()[slot[1]]), media_type="image/png", headers=headers)
 
     # ---- QIDI Box tags ------------------------------------------------------------
-    QIDI_LIST = {"materials": qidi_tags.MATERIALS, "colors": qidi_tags.COLORS, "vendors": qidi_tags.VENDORS}
+    QIDI_LIST = {"materials": qidi_tags.MATERIALS, "colors": qidi_tags.COLORS, "vendors": qidi_tags.VENDORS, "codes": qidi_tags.CODES}
 
     def _written(s: dict) -> str:
         return (extra_value(s, qidi_tags.EXTRA_KEY) or "").upper()
@@ -805,7 +803,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
 
     @app.get("/api/tags")
     async def api_tags():
-        """Every active spool with the three tag bytes suggested for it, plus the printer's numbers for the pickers."""
+        """Every active spool with the tag bytes suggested for it, in both formats, plus the printer's numbers for the pickers."""
         spools = await _spools()
         links = _link_codes(spools)
         rows = []
@@ -817,26 +815,22 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                          "written": _written(s), "state": qidi_tags.state(_written(s), tag), "tag": tag})
         return {"cfg": QIDI_LIST, "spools": rows}
 
-    def _bytes(material: int, color: int, vendor: int) -> str:
-        try:
-            value = qidi_tags.tag_hex(material, color, vendor)[:6]
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
-        if not qidi_tags.readable(value):
+    def _bytes(value: str) -> str:
+        if not re.fullmatch(r"(?:[0-9A-Fa-f]{6}){1,5}", value) or not qidi_tags.readable(value):
             raise HTTPException(400, "the printer can't read a tag with these numbers")
-        return value
+        return value.upper()
 
     @app.get("/tags/spool/{spool_id}.mct")
-    async def tags_mct(spool_id: int, m: int, c: int, v: int):
-        """MIFARE Classic Tool dump of a blank tag with this spool's three bytes in block 4."""
-        _bytes(m, c, v)
-        return Response(qidi_tags.mct_dump(m, c, v), media_type="application/octet-stream", headers={
-            "Content-Disposition": f'attachment; filename="spool-{spool_id}-{m:02X}{c:02X}{v:02X}.mct"'})
+    async def tags_mct(spool_id: int, value: str):
+        """MIFARE Classic Tool dump of a blank tag with this spool's bytes in block 4."""
+        value = _bytes(value)
+        return Response(qidi_tags.mct_dump(value), media_type="application/octet-stream", headers={
+            "Content-Disposition": f'attachment; filename="spool-{spool_id}-{value}.mct"'})
 
     @app.post("/api/tags/{spool_id}/written")
     async def api_tags_written(spool_id: int, body: TagBytes):
         """Remember in Spoolman (extra field qidi_tag) which bytes were written to a spool's tag."""
-        value = _bytes(body.material, body.color, body.vendor)
+        value = _bytes(body.value)
         try:
             await state["sm"].ensure_text_field(qidi_tags.EXTRA_KEY, "QIDI tag")
             await state["sm"].set_extra_text(spool_id, qidi_tags.EXTRA_KEY, value)
@@ -914,7 +908,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
 
     async def _mark(kind: str, value: str) -> dict[str, str]:
         """The spool field that says what was written, once checked and registered."""
-        if not (kind == "qidi" and re.fullmatch(r"[0-9A-Fa-f]{6}", value) or kind == "creality" and value in creality_tags.MATERIALS):
+        if not (kind == "qidi" and (re.fullmatch(r"[0-9A-Fa-f]{6}", value) or qidi_tags.exact_parts(value)) or kind == "creality" and value in creality_tags.MATERIALS):
             raise HTTPException(400, "not something a tag can hold")
         try:
             await state["sm"].ensure_text_field(*MARKS[kind])

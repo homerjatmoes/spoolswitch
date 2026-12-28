@@ -98,14 +98,19 @@ for one PDF with a label per page, or a ZIP of `.aml` files.
 ## QIDI Box tags
 
 The **Tags** tab works out what a QIDI Box RFID tag should hold for each spool, so the box can load and dry it as the right
-kind of filament and show a close color. A QIDI tag is a MIFARE Classic 1K; block 4 (sector 1, block 0) holds three bytes:
-material number, color number, maker, then zeros (`02 07 00 00...` is material 2, color 7, Generic).
+kind of filament and show its color. A QIDI tag is a MIFARE Classic 1K; only block 4 (sector 1, block 0) counts. There are two formats:
 
-The Q2 and Plus 5 look these numbers up in tables built into their firmware, not in `officiall_filas_list.cfg`, so entries added to that file
+- **Exact color** (the default): filament ID, `11`, then the color as RGB. `47 00 11 66 70 4E 00...` is `G` `00` (PETG Basic) in #66704E. Seen working on a Plus 5 (2026-12-28).
+- **Closest of 24**, the format on QIDI's own spools: material number, color number, maker (`02 07 00 00...` is material 2, color 7, Generic).
+
+The firmware turns an old material number into the same filament ID, so the slot name, temperatures and drying are the same in both. The switch is on the Tags and
+RFID pages, and each device remembers it. Both pages read both formats, and tags in the old one keep working: **Close color** on the Tags page lists those whose color could be better.
+
+The Q2 and Plus 5 look the old numbers up in tables built into their firmware, not in `officiall_filas_list.cfg`, so entries added to that file
 don't work on tags. The tables are in `app/qidi_tags.py`. Each spool gets the closest material in them: ABS is written as ABS Rapido, PLA+ as PLA Basic,
 PCTG as PETG Basic, nylon as UltraPA. PC as PC/ABS-FR, PVA as PLA Basic (their own numbers, 23 and 47, are read as PLA Basic). The printer calls every tagged spool QIDI.
 
-1. Each spool shows the closest material and the nearest of the 24 colors (CIEDE2000; a warning above 20 means it is a poor stand-in).
+1. Each spool shows the closest material and its color, or in the old format the nearest of the 24 colors (CIEDE2000; a warning above 20 means it is a poor stand-in).
    A dark olive, green, blue or brown that would come out black gets the green, blue or brown nearest in hue; blacks and charcoals stay black.
    **Change** opens pickers.
 2. **Copy hex** and paste it in MIFARE Classic Tool (Write Block, block 4 of sector 1), or download a **.mct** dump

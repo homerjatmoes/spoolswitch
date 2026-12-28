@@ -50,6 +50,8 @@ def test_a_tag_belongs_to_one_spool(client, world):
     wrote(4, uid=A, kind="creality", value="04001")
     assert extra(4)["qidi_tag"] == "270202"
 
+    wrote(1, uid=A, kind="qidi", value="470011000000")
+    assert extra(1)["qidi_tag"] == "470011000000" and wrote(1, uid=A, kind="qidi", value="470013000000").status_code == 400
     assert wrote(1, uid="nope", kind="qidi", value="270202").status_code == 400
     assert wrote(1, uid="04A1B2C3", kind="creality", value="99999").status_code == 400
     assert wrote(99, uid="04A1B2C3", kind="creality", value="04001").status_code == 404
@@ -66,6 +68,8 @@ def test_one_color_of_several(client, world):
     assert r["qidi"]["choices"] == {"000000": 2, "2850FF": 6, "FE98FE": 7}
     s["extra"]["qidi_tag"] = '"270202"'                                    # a tag already written in black stays right
     assert row()["qidi"]["hex"][2:4] == "02" and row()["creality"]["color"] == "000000"
+    s["extra"]["qidi_tag"] = '"470011FE98FE"'
+    assert row()["creality"]["color"] == "FE98FE" and row()["qidi_state"] == "ok"
     b = {"uid": "04A1B2C3", "kind": "creality", "value": "06001", "color": "FE98FE"}
     assert client.post("/api/rfid/1/written", json=b).status_code == 200
     assert row()["creality"]["color"] == "FE98FE" == row()["qidi"]["color_rgb"]
