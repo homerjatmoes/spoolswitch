@@ -6,7 +6,7 @@
 # name = "SpoolSwitch Slots"
 # description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
 # author = "homerjatmoes"
-# version = "0.4.3"
+# version = "0.4.4"
 # ///
 """SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
 
@@ -17,6 +17,10 @@ Plugins > Run > "SpoolSwitch Slots: Load printer slots":
      and any settings filled in in Spoolman on top,
   3. puts those presets into the plate's filament slots for the printer that is selected in OrcaSlicer.
 
+Plugins > Run > "SpoolSwitch Slots: Keep PCTG in file names": run once per computer, then restart OrcaSlicer. A PCTG
+spool in a QIDI slot has type PETG, so {filament_type[initial_tool]} in a file name would say PETG. This changes that part
+of the "Filename format" in your own process presets to say PCTG for it. The old files are kept in spoolswitch_backups.
+
 The printer is matched by its Moonraker address (the preset's print_host against `host` in SpoolSwitch's
 config), then by name. Settings (SpoolSwitch address etc.) are in OrcaSlicer: File > Plugins, select
 SpoolSwitch Slots, Config tab.
@@ -25,6 +29,7 @@ Usage accounting stays with Moonraker's own Spoolman support: this plugin never 
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -239,8 +244,60 @@ def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
         if old.name not in keep:
             old.unlink()
     with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.3"}, handle, indent=2)
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.4"}, handle, indent=2)
     return target
+
+
+TYPE_IN_NAME = "{filament_type[initial_tool]}"
+PCTG_IN_NAME = "{if filament_preset[initial_tool]=~/.*PCTG.*/}PCTG{else}" + TYPE_IN_NAME + "{endif}"
+
+
+def keep_pctg(preset: str) -> str:
+    """The text of a process preset with the filament type in its file name format able to say PCTG. Only that part
+    changes; a preset that has it already, or names files another way, comes back as it was."""
+    def fix(m: re.Match) -> str:
+        return m.group(0) if PCTG_IN_NAME in m.group(0) else m.group(0).replace(TYPE_IN_NAME, PCTG_IN_NAME)
+    return re.sub(r'"filename_format"\s*:\s*"(?:[^"\\]|\\.)*"', fix, preset)
+
+
+def mark_for_sync(info: str) -> str:
+    """A preset's .info text, marked as a save in OrcaSlicer would, so the signed-in account gets the change instead of
+    putting the old one back. A preset that was never uploaded, or has a sync waiting, is left alone."""
+    value = lambda key: (re.search(rf"(?m)^{key}[ \t]*=[ \t]*(.*?)[ \t]*$", info) or [None, ""])[1]
+    if value("setting_id") in ("", "null") or value("sync_info"):
+        return info
+    info = re.sub(r"(?m)^sync_info[ \t]*=.*$", "sync_info = update", info)
+    return re.sub(r"(?m)^(updated_time[ \t]*=[ \t]*)(\d+)", lambda m: m[1] + str(int(m[2]) + 1), info)
+
+
+def _replace(file: Path, text: str) -> None:
+    temp = file.with_name(file.name + ".tmp")
+    temp.write_bytes(text.encode("utf-8"))
+    os.replace(temp, file)
+
+
+def fix_file_names(user: Path) -> tuple[list[str], int, int]:
+    """Runs keep_pctg on every process preset in one account's folder. (names changed, already right, others)."""
+    changed, right, others = [], 0, 0
+    backup = user / "spoolswitch_backups" / time.strftime("%Y%m%d-%H%M%S")
+    for file in sorted((user / "process").rglob("*.json")):
+        old = file.read_bytes().decode("utf-8")
+        new = keep_pctg(old)
+        if new == old:
+            right, others = (right + 1, others) if PCTG_IN_NAME in old else (right, others + 1)
+            continue
+        json.loads(new)                 # never leave a preset OrcaSlicer can't read
+        info = file.with_suffix(".info")
+        for f in (file, info):
+            if f.is_file():
+                copy = backup / f.relative_to(user)
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(f.read_bytes())
+        _replace(file, new)
+        if info.is_file():
+            _replace(info, mark_for_sync(info.read_bytes().decode("utf-8")))
+        changed.append(file.stem)
+    return changed, right, others
 
 
 def parse_config(text: object) -> dict:
@@ -387,6 +444,25 @@ def run(cfg: dict) -> str:
     return text + ". A slot's color follows its preset once you re-pick it in the dropdown if it didn't change."
 
 
+def run_file_names() -> str:
+    root = orca_root()
+    if not root:
+        raise RuntimeError("Could not find OrcaSlicer's data folder")
+    folder = (_snap or take_snapshot() or {}).get("folder")
+    folders = [root / "user" / folder] if folder else [d for d in sorted((root / "user").iterdir()) if d.is_dir()]
+    changed, right, others = [], 0, 0
+    for user in folders:
+        c, r, o = fix_file_names(user)
+        changed, right, others = changed + c, right + r, others + o
+    if not changed and not right:
+        return f"No process preset of yours has {TYPE_IN_NAME} in its Filename format, so nothing was changed."
+    counts = (f" Already done: {right}." if right else "") + (f" Left alone, no filament type in the name: {others}." if others else "")
+    if not changed:
+        return "Nothing to change." + counts
+    return (f"Changed {len(changed)} process preset(s): {', '.join(changed)}.{counts} Now restart OrcaSlicer, before saving any preset. "
+            "The old files are in the spoolswitch_backups folder next to your presets.")
+
+
 _auto = {"lock": threading.Lock(), "last": 0.0, "printer": None}
 AUTO_DELAY = 2.0     # seconds: lets OrcaSlicer finish building the plate before slots are assigned
 AUTO_MIN_GAP = 5.0   # seconds between automatic runs
@@ -453,6 +529,18 @@ if orca is not None:
             except Exception as exc:
                 return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, str(exc))
 
+    class KeepPctg(orca.script.ScriptPluginCapabilityBase):
+        """Plugins > Run, once per computer: let file names say PCTG."""
+
+        def get_name(self):
+            return "SpoolSwitch Slots: Keep PCTG in file names"
+
+        def execute(self):
+            try:
+                return orca.ExecutionResult.success(run_file_names())
+            except Exception as exc:
+                return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, str(exc))
+
     @orca.plugin
     class SpoolSwitchSlots(orca.base):
         def register_capabilities(self):
@@ -465,3 +553,4 @@ if orca is not None:
                 except Exception:
                     pass  # OrcaSlicer then asks on first use
             orca.register_capability(LoadSlots)
+            orca.register_capability(KeepPctg)

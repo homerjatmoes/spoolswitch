@@ -222,8 +222,9 @@ Run **Plugins > Run > SpoolSwitch Slots: Load printer slots**. It reads `GET /ap
 Limits: the plate must already have as many filament slots as the printer (OrcaSlicer's plugin API can't add slots or set a slot's color; the color comes from the preset). Usage accounting stays with Moonraker/Spoolman: the plugin never books usage.
 
 A QIDI only prints from a slot whose type equals the one in the file, and it knows no PCTG. So a PCTG spool in a QIDI slot gets a preset with type PETG and
-PCTG in its name; the rest of the settings stay PCTG's (plugin v0.4.3). To keep PCTG in the file name, use this in OrcaSlicer's filename format
-in place of `{filament_type[initial_tool]}`:
+PCTG in its name; the rest of the settings stay PCTG's (plugin v0.4.3). To keep PCTG in the file name, run **Plugins > Run > SpoolSwitch Slots: Keep PCTG in
+file names** once per computer and restart OrcaSlicer (plugin v0.4.4). In your own process presets it replaces `{filament_type[initial_tool]}` in the Filename format
+with the line below, and keeps the old files in `spoolswitch_backups` in OrcaSlicer's user folder. Run it again after making a preset from a stock one.
 `{if filament_preset[initial_tool]=~/.*PCTG.*/}PCTG{else}{filament_type[initial_tool]}{endif}`
 
 Automatic run (plugin v0.2.0+; v0.2.1 stops writing cool and engineering plate temperatures): with `auto_run` true (the default, in the Config tab) the plugin loads the slots by itself when you start or open a project and when you switch to a different printer preset, replacing every slot. Set it to false for manual runs only.

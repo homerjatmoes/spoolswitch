@@ -134,6 +134,28 @@ def test_a_spool_printed_as_another_type():
     assert sp.preset_name(s) == "3D-Fuel Pro Blue (SS12)" and "filament_type" not in sp.build_preset(s, "Generic PCTG")
 
 
+def test_keep_pctg_in_file_names(tmp_path):
+    old = '{\n    "filename_format": "{plate_name}_{filament_type[initial_tool]}_{print_time}.gcode",\n    "name": "Mark – 0.20",\n    "notes": "{filament_type[initial_tool]}"\n}\n'
+    process = tmp_path / "process"
+    (process / "base").mkdir(parents=True)
+    (process / "A.json").write_text(old, encoding="utf-8")
+    (process / "base" / "B.json").write_text(old, encoding="utf-8")
+    (process / "Other.json").write_text('{"filename_format": "{input_filename_base}.gcode"}')
+    info = "sync_info = \nuser_id = 1\nsetting_id = X9\nbase_id = \nupdated_time = 1766900000\n"
+    (process / "A.info").write_text(info)
+    (process / "base" / "B.info").write_text(info.replace("X9", ""))                   # never uploaded
+    assert sp.fix_file_names(tmp_path) == (["A", "B"], 0, 1)
+    new = (process / "A.json").read_text(encoding="utf-8")
+    assert json.loads(new)["filename_format"] == ("{plate_name}_{if filament_preset[initial_tool]=~/.*PCTG.*/}PCTG{else}"
+                                                  "{filament_type[initial_tool]}{endif}_{print_time}.gcode")
+    assert new.replace(sp.PCTG_IN_NAME, sp.TYPE_IN_NAME) == old                          # nothing else changed
+    assert (process / "A.info").read_text() == info.replace("sync_info = ", "sync_info = update").replace("1766900000", "1766900001")
+    assert (process / "base" / "B.info").read_text() == info.replace("X9", "")
+    backup, = (tmp_path / "spoolswitch_backups").iterdir()
+    assert (backup / "process" / "A.json").read_text(encoding="utf-8") == old and (backup / "process" / "A.info").read_text() == info
+    assert sp.fix_file_names(tmp_path) == ([], 2, 1) and not list(tmp_path.rglob("*.tmp"))
+
+
 def test_file_name_has_the_version():
     version = FILE.name.removeprefix("spoolswitch_slots_").removesuffix("_any.py")
     text = FILE.read_text(encoding="utf-8")
