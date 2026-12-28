@@ -17,6 +17,7 @@ from pathlib import Path
 import httpx
 import yaml
 
+from . import qidi_tags
 from .spoolman import Spoolman, error_text, extra_value, spool_label
 
 log = logging.getLogger("spoolswitch.stock")
@@ -58,7 +59,7 @@ def unit(field: str) -> str | None:
 _BASES = [("PC-ABS", r"pc[-/ ]?abs"), ("PCTG", r"pctg"), ("PETG", r"r?pet-?g"), ("PET", r"pet"), ("PLA", r"[re]?pla"), ("ABS", r"r?abs"),
           ("ASA", r"asa"), ("TPU", r"tp[ue]"), ("PVA", r"pva"), ("HIPS", r"hips"), ("PPS", r"pps"), ("PPA", r"ppa"),
           ("PP", r"pp"), ("PEBA", r"peba"), ("PA", r"(?:ultra)?pa(?:ht|\d+)?|nylon"), ("PC", r"pc")]
-_FIBERS = [("CF", r"r?cf\d*|carbon"), ("GF", r"gf\d*|glass")]
+_FIBERS = [("CF", r"r?cf\d*|carbon(?! ?black)"), ("GF", r"gf\d*|glass")]
 _SAME = [(r"metallic", "metal"), (r"glitter|twinkl\w*|stardust", "sparkle"), (r"transparent|clear", "translucent"),
          (r"fluo\w*", "neon"), (r"high[- ]?(?:speed|flow)|rapido?|hyper|hs|hf", "fast"), (r"plus", "+"),
          (r"foam\w*|lw|light[- ]?weight", "aero"), (r"luminous|glow[- ]in[- ]the[- ]dark", "luminous")]
@@ -243,6 +244,16 @@ def orca_settings(spool: dict, kind: str, profile: str | None, rules: dict) -> d
     return out
 
 
+def print_type(spool: dict, kind: str) -> str | None:
+    """The filament type a sliced file has to name when it isn't the spool's own. A QIDI only prints from a slot whose
+    type equals the file's; it has no PCTG, so those slots say what the tag says: PETG, PETG-CF or PETG-GF."""
+    f = spool.get("filament") or {}
+    if kind != "qidi" or material_of(f.get("material") or "")[0] != "PCTG":
+        return None
+    number = qidi_tags.pick_material(f["material"], f.get("name") or "")[0]
+    return qidi_tags.MATERIALS[number].split()[0]
+
+
 def shown(spool: dict, kind: str, profile: str | None, rules: dict) -> dict:
     """The main values that result, for the page."""
     v, o = values(profile, kind), orca_settings(spool, kind, profile, rules)
@@ -264,7 +275,8 @@ class Stock:
     def for_slot(self, spool: dict, kind: str) -> dict:
         """What the OrcaSlicer plugin needs for one spool in one printer."""
         name, how = match(spool, kind, self.rules)
-        return {"profile": name, "profile_from": how, "settings": orca_settings(spool, kind, name, self.rules)}
+        return {"profile": name, "profile_from": how, "settings": orca_settings(spool, kind, name, self.rules),
+                "print_type": print_type(spool, kind)}
 
     async def rows(self) -> list[dict]:
         found: dict[int, dict] = {}

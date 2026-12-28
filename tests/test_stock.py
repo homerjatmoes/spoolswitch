@@ -90,6 +90,12 @@ def test_slots_page_and_saving(client, world, settings):
     assert client.get("/orca").status_code == 200
 
 
+def test_pctg_prints_as_petg_on_the_qidis():
+    kind = lambda material, name, k="qidi": stock.print_type({"filament": {"material": material, "name": name}}, k)
+    assert kind("PCTG", "Blue") == kind("Pro PCTG", "Carbon Black") == "PETG" and kind("PCTG-CF", "Black") == "PETG-CF"
+    assert kind("PCTG", "Blue", "creality") is kind("PETG", "Blue") is kind("PC", "Clear") is kind("PVA", "Natural") is None
+
+
 def test_fans_and_flow():
     def settings(**extra):
         s = {"id": 1, "filament": {"vendor": {"name": "Overture"}, "material": "PA Easy", "name": "Nylon Black"}}

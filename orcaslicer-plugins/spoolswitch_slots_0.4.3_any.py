@@ -6,7 +6,7 @@
 # name = "SpoolSwitch Slots"
 # description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
 # author = "homerjatmoes"
-# version = "0.4.2"
+# version = "0.4.3"
 # ///
 """SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
 
@@ -95,8 +95,12 @@ def spool_label(slot: dict) -> str:
 
 
 def preset_name(slot: dict) -> str:
-    """Stable per spool, so a re-run updates the same preset: '<Brand> <Name> (SS12)'."""
-    clean = re.sub(r'[\\/:*?"<>|]+', " ", spool_label(slot))
+    """Stable per spool, so a re-run updates the same preset: '<Brand> <Name> (SS12)'. A spool printed as another type
+    has its own in the name ("3D-Fuel Blue PCTG (SS12)"), where OrcaSlicer's file name format can find it."""
+    label, own = spool_label(slot), str(slot.get("material") or "").strip().upper()
+    if slot.get("print_type") and own not in label:
+        label = f"{label} {own}"
+    clean = re.sub(r'[\\/:*?"<>|]+', " ", label)
     clean = re.sub(r"\s+", " ", clean).strip()
     return f"{clean} (SS{slot['spool_id']})"
 
@@ -134,6 +138,8 @@ def build_preset(slot: dict, parent: str, own_flow: bool = True) -> dict:
     }
     if slot.get("brand"):
         preset["filament_vendor"] = [slot["brand"]]
+    if slot.get("print_type"):         # the QIDIs only print from a slot whose type equals the file's, and know no PCTG
+        preset["filament_type"] = [slot["print_type"]]
     settings = slot.get("settings")
     nozzle, bed = _num(slot.get("nozzle_temp")), _num(slot.get("bed_temp"))
     if isinstance(settings, dict):     # SpoolSwitch 1.7 and newer; 0 is a real value here (a cold chamber)
@@ -233,7 +239,7 @@ def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
         if old.name not in keep:
             old.unlink()
     with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.2"}, handle, indent=2)
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.3"}, handle, indent=2)
     return target
 
 

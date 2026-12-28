@@ -126,6 +126,14 @@ def test_fan_and_flow():
     assert [sp.small_nozzle(v) for v in ("0.2", ["0.4"], "0.4,0.4", "0.6", "", None)] == [True, False, False, False, False, False]
 
 
+def test_a_spool_printed_as_another_type():
+    s = {"spool_id": 12, "brand": "3D-Fuel", "material": "PCTG", "name": "Pro Blue", "print_type": "PETG"}
+    assert sp.preset_name(s) == "3D-Fuel Pro Blue PCTG (SS12)" and sp.build_preset(s, "Generic PCTG")["filament_type"] == ["PETG"]
+    assert sp.preset_name({**s, "name": "Pro PCTG Blue"}) == "3D-Fuel Pro PCTG Blue (SS12)"
+    s["print_type"] = None
+    assert sp.preset_name(s) == "3D-Fuel Pro Blue (SS12)" and "filament_type" not in sp.build_preset(s, "Generic PCTG")
+
+
 def test_file_name_has_the_version():
     version = FILE.name.removeprefix("spoolswitch_slots_").removesuffix("_any.py")
     text = FILE.read_text(encoding="utf-8")
