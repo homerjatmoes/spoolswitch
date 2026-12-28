@@ -1,0 +1,78 @@
+"""RFID tab: what goes on a Creality tag, and which spool a tag belongs to. Also the multicolor fill."""
+import json
+import time
+
+import pytest
+
+from app import creality_tags as ct
+from tests.conftest import mk_spool
+from tests.test_qidi_tags import CFG
+
+
+def test_creality_text():
+    t = ct.payload(44, "04001", "f3c84b", 1000)
+    assert t[:48] == "AB1240276A21040010F3C84B033000004400000000000000" and t[48:] == "i7" + " " * 46
+    assert ct.payload(1234567, "04001", "FFFFFF", 480)[24:34] == "0165234567"
+
+
+@pytest.mark.parametrize("material,name,want", [
+    ("PLA", "Red", "CR-PLA"), ("PLA", "Matte Red", "CR-PLA Matte"), ("PLA Silk", "Red", "CR-Silk"), ("PLA", "Wood", "CR-Wood"),
+    ("PLA", "High Speed Red", "Hyper PLA"), ("PLA-CF", "Black", "Hyper PLA-CF"), ("PETG", "Red", "CR-PETG"), ("PETG", "Rapid Red", "Hyper PETG"),
+    ("ABS", "Red", "CR-ABS"), ("ASA", "Red", "HP-ASA"), ("TPU", "95A", "CR-TPU"), ("PC", "Clear", "Generic PC"), ("PCTG", "Red", "Generic PCTG"),
+    ("PET-CF", "Black", "Generic PET-CF"), ("Mystery", "Red", None)])
+def test_creality_material(material, name, want):
+    assert ct.MATERIALS.get(ct.pick_material(mk_spool(1, "X", material, name, "FF0000"))) == want
+
+
+def test_a_tag_belongs_to_one_spool(client, world):
+    client.post("/api/tags/cfg", content=CFG)
+    extra = lambda i: {k: json.loads(v) for k, v in world.spools[i]["extra"].items()}
+    r = {s["id"]: s for s in client.get("/api/rfid").json()["spools"]}
+    assert r[1]["printer"] == "qidi" and r[4]["printer"] == "creality" and r[3]["printer"] is None and 6 not in r
+    assert len(r[1]["qidi"]["hex"]) == 32 and len(r[4]["creality"]["text"]) == 96
+
+    wrote = lambda i, **b: client.post(f"/api/rfid/{i}/written", json=b)
+    assert wrote(1, uid="04a1b2c3", kind="qidi", value="270202").status_code == 200
+    assert extra(1) == {"tag_uid": "04A1B2C3", "qidi_tag": "270202"}
+    assert client.post("/api/rfid/1/tag", json={"uid": "0A0B0C0D"}).status_code == 200                # a second tag
+    assert extra(1)["tag_uid"] == "04A1B2C3,0A0B0C0D"
+    wrote(4, uid="04A1B2C3", kind="creality", value="04001")                                          # reused for another spool
+    assert extra(1) == {"tag_uid": "0A0B0C0D", "qidi_tag": "270202"} and extra(4) == {"tag_uid": "04A1B2C3", "creality_tag": "04001"}
+    client.post("/api/rfid/formatted", json={"uid": "04A1B2C3"})
+    assert extra(4) == {"tag_uid": "", "creality_tag": ""}
+    assert client.get("/api/rfid").json()["spools"][0]["uids"] in ([], ["0A0B0C0D"])
+
+    assert wrote(1, uid="nope", kind="qidi", value="270202").status_code == 400
+    assert wrote(1, uid="04A1B2C3", kind="creality", value="99999").status_code == 400
+    assert wrote(99, uid="04A1B2C3", kind="creality", value="04001").status_code == 404
+    assert client.get("/rfid").status_code == 200
+
+
+def test_multicolor_fill(settings, http, world, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.colors import Colors
+    from app.main import create_app
+    init = Colors.__init__
+    monkeypatch.setattr(Colors, "__init__", lambda self, *a: init(self, *a, pause=0))
+    for i, name in ((1, "Dual Silk Red Blue"), (2, "Rainbow"), (3, "Gradient"), (4, "Tri Color")):
+        world.spools[i]["filament"].update(id=i, name=name, extra={"spooldb_filament_id": f'"{i}"'} if i in (2, 3) else {})
+    world.spools[1]["extra"]["tdfp_code"] = '"AAA"'
+    world.tdfp.add("AAA", "Polymaker", "PETG", "Red Blue", "#FF0000,#0000FF", external_id="spoolman:1")
+    world.tdfp.filaments = {"2": {"rgb": "#FF0000,#00FF00,#0000FF"}, "3": {"rgb": "#FF0000"}}
+    settings.tdfp_api_key = world.tdfp.KEY
+    with TestClient(create_app(settings, http)) as c:
+        c.post("/api/sync/poll", json={})
+        t = c.get("/api/colors").json()
+        assert [f["id"] for f in t["fill"]] == [1] and t["to_look_up"] == 2 and [x["why"] for x in t["left"]] == ["not linked to 3DFP"]
+        c.post("/api/colors/look-up")
+        for _ in range(200):
+            t = c.get("/api/colors").json()
+            if not t["running"]:
+                break
+            time.sleep(0.02)
+        assert {f["id"]: len(f["colors"]) for f in t["fill"]} == {1: 2, 2: 3} and {x["id"] for x in t["left"]} == {3, 4}
+        assert world.spools[2]["filament"]["color_hex"] == "FFFFFF"                                    # nothing written yet
+        assert c.post("/api/colors/write").json()["written"] == 2
+        f = world.spools[2]["filament"]
+        assert (f["color_hex"], f["multi_color_hexes"], f["multi_color_direction"]) == (None, "FF0000,00FF00,0000FF", "longitudinal")
+        assert world.spools[1]["filament"]["multi_color_direction"] == "coaxial" and not c.get("/api/colors").json()["fill"]

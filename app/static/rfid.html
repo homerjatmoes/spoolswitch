@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e2747">
+<title>SpoolSwitch · RFID</title>
+<link rel="icon" href="/static/icons/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<style>
+:root{--bg:#121829;--card:#1c2440;--line:#2d3961;--fg:#eef1f8;--dim:#93a0bf;--acc:#2dd4bf;--hot:#ff7f3f;--warn:#f5a524;--bad:#ff5d5d}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;max-width:560px;min-height:100vh;background:linear-gradient(160deg,#212d4f,#121829 340px) no-repeat,var(--bg);color:var(--fg);font:16px/1.35 system-ui,sans-serif;padding:12px 12px 130px}
+button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+input,select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px 13px;width:100%}
+.hint{color:var(--dim);font-size:14px;margin:0 0 10px}
+#list button{display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:11px 4px}
+#list i{width:32px;height:32px;border-radius:8px;border:1px solid #fff3;flex:none}
+#list small{display:block;color:var(--dim)}
+.box{border-radius:18px;padding:18px 20px;min-height:270px;display:flex;flex-direction:column;border:1px solid #fff3}
+.box h2{font-size:27px;line-height:1.15;margin:4px 0 6px;overflow-wrap:anywhere}
+.box .sub{font-size:17px;font-weight:600}
+.box dl{display:grid;grid-template-columns:auto 1fr;gap:5px 14px;margin:auto 0 0;padding-top:16px;font-size:15px}
+.box dt,.box dd{margin:0}.box dd{font-weight:600}
+.box.many>*{background:var(--veil);border-radius:8px;padding:2px 8px;align-self:flex-start}
+.box.many dl{padding:8px 10px}
+.to{margin:12px 0}
+.seg{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:transparent}
+.seg button[aria-pressed=true]{background:#2b365e;box-shadow:inset 0 0 0 2px var(--acc);font-weight:600}
+.seg button:first-child{border-radius:12px 0 0 12px}.seg button:last-child{border-radius:0 12px 12px 0}
+.what{margin:10px 2px 0;font-size:14px;color:#c5cde2}.note{color:var(--warn)}
+.what select{margin-top:6px}
+#other{display:block;margin:4px auto;color:var(--acc);background:none;border:0;font-weight:600}
+.res{border-radius:12px;padding:11px 13px;font-weight:600;margin-bottom:12px;border:1px solid var(--line);background:var(--card)}
+.res.ok{background:#0f4f46;border-color:var(--acc)}.res.err{background:#5a2a0f;border-color:var(--hot)}
+.acts{position:fixed;left:0;right:0;bottom:0;background:linear-gradient(transparent,var(--bg) 22px);padding:30px 12px max(16px,env(safe-area-inset-bottom))}
+.acts div{max-width:536px;margin:0 auto;display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.acts button{padding:18px 0;font-size:18px;font-weight:700}
+.pri{background:var(--acc);border-color:var(--acc);color:#0e1424}
+dialog{border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:22px;padding:22px 18px 20px;width:min(100vw - 24px,500px);margin:auto auto 14px}
+dialog::backdrop{background:#060914cc}
+dialog h3{margin:0 0 8px;font-size:21px}dialog p{margin:0 0 16px;color:#c5cde2}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}.two button{padding:16px 0;font-weight:600}
+.two button:only-child{grid-column:1/3}
+.danger{background:var(--hot);border-color:var(--hot);color:#1a0d05}
+</style>
+</head>
+<body>
+<div id="top" data-tab="rfid"></div><script src="/static/nav.js?v=2"></script>
+<p class="hint" id="noApp" hidden>Reading and writing tags needs the SpoolSwitch app on an Android phone (version 1.2 or newer). Here you can look up what a spool's tag would hold.</p>
+<div id="res" class="res" hidden role="status" aria-live="polite"></div>
+<div id="find">
+  <input type="search" id="q" placeholder="Search brand, type, color, number" aria-label="Search spools" autocomplete="off">
+  <p class="hint" id="count" style="margin:10px 4px 0">Loading…</p>
+  <div id="list"></div>
+</div>
+<div id="one" hidden>
+  <div id="box"></div>
+  <div class="to">
+    <div class="seg" id="kind" role="group" aria-label="Write the tag for"><button data-k="qidi">QIDI tag</button><button data-k="creality">Creality tag</button></div>
+    <div class="what" id="what"></div>
+  </div>
+  <button id="other">Choose another spool</button>
+</div>
+<div class="acts"><div><button id="read">Read</button><button id="write">Write</button><button id="format">Format</button></div></div>
+<dialog id="ask"><h3 id="askT"></h3><p id="askP"></p><div class="two" id="askB"></div></dialog>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {cache: 'no-store'});
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j && (typeof j.detail === 'string' ? j.detail : j.error)) || r.statusText);
+  return j;
+}
+const app = window.Android && window.Android.rfid ? window.Android : null;
+const PAGE = 60;
+let spools = [], mats = {}, cfg = null, one = null, kind = 'qidi', job = null, picks = {}, unknownUid = null;
+try { kind = localStorage.getItem('spoolswitch.tagKind') || kind; } catch (e) {}
+const byId = id => spools.find(s => s.id === id);
+const label = s => `#${s.id} ${s.brand} ${s.name}`.trim();
+const many = s => `${s.length} spool${s.length === 1 ? '' : 's'}`;
+
+// ---- the color box
+const rgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+const light = c => { const [r, g, b] = rgb(c).map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+  return .2126 * r + .7152 * g + .0722 * b > .179; };
+function paint(s) {
+  const cs = s.colors.length ? s.colors : ['#3a4468'];
+  if (cs.length === 1) {
+    const see = cs[0].length === 9 && parseInt(cs[0].slice(7), 16) < 128;      // clear filament: a checkerboard says so
+    return {bg: see ? 'repeating-conic-gradient(#cfd6e6 0 25%,#f3f5fa 0 50%) 0 0/28px 28px' : cs[0].slice(0, 7),
+            fg: see || light(cs[0]) ? '#10141f' : '#fff', cls: ''};
+  }
+  const stops = s.color_direction === 'longitudinal' ? cs.map(c => c.slice(0, 7)).join(',')
+    : cs.map((c, i) => `${c.slice(0, 7)} ${100 * i / cs.length}% ${100 * (i + 1) / cs.length}%`).join(',');
+  return {bg: `linear-gradient(100deg,${stops})`, fg: '#fff;--veil:#10141fcc', cls: ' many'};       // no text color suits them all
+}
+function box(s) {
+  const p = paint(s), tags = [s.qidi_written && 'QIDI', s.creality_written && 'Creality'].filter(Boolean).join(' and ');
+  const rows = [['Color', s.colors.map(c => c.slice(0, 7)).join(', ') || 'none in Spoolman'], ['Left', s.remaining == null ? '?' : s.remaining + ' g'],
+    ['Location', s.location || 'none'], ['Nozzle / bed', [s.nozzle, s.bed].filter(Boolean).join(' / ') || 'not filled in'],
+    ['Tag written', tags || 'not yet']];
+  return `<div class="box${p.cls}" style="background:${p.bg};color:${p.fg}"><span>#${s.id}</span><h2>${esc(s.name)}</h2>
+    <span class="sub">${esc(s.brand)} · ${esc(s.type)}</span><dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl></div>`;
+}
+
+// ---- what Write would put on the tag
+const code = s => picks[s.id] || s.creality.material;
+function tag(s) {
+  if (kind === 'qidi') return s.qidi && s.qidi.hex ? {data: s.qidi.hex, value: s.qidi.hex.slice(0, 6)} : null;
+  return code(s) && s.creality.text ? {data: s.creality.text.replace('#####', code(s)), value: code(s)} : null;
+}
+function what(s) {
+  if (kind === 'qidi') {
+    if (!cfg) return '<span class="note">Upload the printer\'s filament list on the Tags page first (in the app: menu, Tags page).</span>';
+    const t = s.qidi, notes = t.notes.map(n => `<div class="note">${esc(n)}</div>`).join('');
+    return (t.hex ? `The printer will show <b>${esc(cfg.materials[t.material])}</b>, color #${esc(cfg.colors[t.color])}, ${esc(cfg.vendors[t.vendor] ?? '?')}` : '') + notes;
+  }
+  const c = s.creality;
+  return `The printer will show Creality, color #${esc(c.color || '?')}, and this material:
+    <select id="mat" aria-label="Material on the tag"><option value="">Choose…</option>${Object.entries(mats).map(([k, n]) =>
+      `<option value="${k}"${k === code(s) ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>` + c.notes.map(n => `<div class="note">${esc(n)}</div>`).join('');
+}
+
+// ---- drawing
+function render() {
+  const s = one && byId(one);
+  $('#find').hidden = !!s; $('#one').hidden = !s;
+  if (s) {
+    $('#box').innerHTML = box(s); $('#what').innerHTML = what(s);
+    document.querySelectorAll('#kind button').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === kind));
+  } else {
+    const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
+    let list = spools.filter(x => words.every(w => x.find.includes(w)));
+    if (unknownUid && unknownUid.ids) list = list.filter(x => unknownUid.ids.includes(x.id));
+    $('#count').textContent = unknownUid ? 'Which spool is this tag on? It will be remembered.' : many(list) + (list.length > PAGE ? `, first ${PAGE} shown` : '');
+    $('#list').innerHTML = list.slice(0, PAGE).map(x => `<button data-id="${x.id}"><i style="background:${paint(x).bg}"></i><span>${esc(label(x))}
+      <small>${esc(x.type)}${x.location ? ' · ' + esc(x.location) : ''}</small></span></button>`).join('') +
+      (unknownUid && unknownUid.ids ? '<button data-id="all">None of these: show all spools</button>' : '');
+  }
+  $('#read').className = !s ? 'pri' : ''; $('#write').className = s ? 'pri' : '';
+  $('#read').disabled = !app; $('#format').disabled = !app; $('#write').disabled = !app || !s || !tag(s);
+  for (const [id, op, text] of [['#read', 'read', 'Read'], ['#write', 'write', 'Write'], ['#format', 'format', 'Format']])
+    $(id).textContent = job && job.op === op ? 'Cancel' : text;
+}
+function say(kind, text) { const r = $('#res'); r.hidden = !text; r.className = 'res ' + kind; r.textContent = text || ''; if (text) scrollTo(0, 0); }
+function choose(id) {
+  one = id; const s = byId(id);
+  if (s && s.printer) kind = s.printer;             // in a printer: the tag that printer reads
+  render(); scrollTo(0, 0);
+}
+function ask(title, text, buttons) {
+  $('#askT').textContent = title; $('#askP').textContent = text;
+  $('#askB').innerHTML = buttons.map(([t, , cls], i) => `<button data-i="${i}" class="${cls || ''}">${esc(t)}</button>`).join('');
+  $('#askB').onclick = e => { const b = e.target.closest('[data-i]'); if (!b) return; $('#ask').close(); const f = buttons[+b.dataset.i][1]; if (f) f(); };
+  if (!$('#ask').open) $('#ask').showModal();
+}
+
+// ---- jobs for the app
+function start(op, more) {
+  if (job && !more) { app.cancel(); const same = job.op === op; job = null; if (same) { say('', ''); render(); return; } }
+  const s = one && byId(one), j = {op};
+  if (op === 'write') { const t = tag(s); Object.assign(j, {kind, data: t.data, own: s.uids, spool: s.id, value: t.value}); }
+  Object.assign(j, more || {});
+  unknownUid = null;
+  const err = app.rfid(JSON.stringify(j));
+  if (err) { job = null; say('err', err); } else { job = j; say('', 'Hold the tag to the back of the phone…'); }
+  render();
+}
+// What a tag says, and the spools it could be on.
+function describe(r) {
+  if (r.kind === 'qidi') {
+    const [m, c, v] = [0, 2, 4].map(i => parseInt(r.block.slice(i, i + 2), 16)), key = r.block.slice(0, 6);
+    let hits = spools.filter(s => s.qidi_written === key && !s.uids.length);
+    if (!hits.length) hits = spools.filter(s => s.qidi_written === key);
+    if (!hits.length) hits = spools.filter(s => s.qidi && s.qidi.hex && s.qidi.hex.startsWith(key));
+    return {name: 'QIDI tag', holds: cfg ? `${cfg.materials[m] || 'material ' + m}, color #${cfg.colors[c] || '?'}, ${cfg.vendors[v] ?? 'vendor ' + v}` : key, hits};
+  }
+  if (r.kind === 'creality') {
+    const mat = r.text.slice(12, 17), color = r.text.slice(18, 24).toUpperCase();
+    const same = spools.filter(s => s.colors.some(c => c.slice(1, 7).toUpperCase() === color));
+    const fits = same.filter(s => (s.creality_written || s.creality.material) === mat);
+    return {name: 'Creality tag', holds: `${mats[mat] || 'material ' + mat}, color #${color}`, hits: fits.length ? fits : same};
+  }
+  return {name: r.kind === 'locked' ? 'Locked tag' : 'Tag', holds: r.kind === 'blank' ? 'nothing' : 'data the app doesn\'t recognize', hits: []};
+}
+function onRead(r) {
+  if (r.kind === 'locked') return ask('This tag can\'t be read', 'It is locked with a key the app doesn\'t know, so it can\'t be formatted either. A maker\'s own spool may use its own lock.', [['Dismiss']]);
+  const own = spools.find(s => s.uids.includes(r.uid)), d = describe(r);
+  if (r.kind === 'blank') { say('ok', '✓ Blank tag, ready to write'); return; }
+  if (r.kind === 'other') return ask('This tag can\'t be read', 'It holds data that isn\'t a QIDI or Creality tag. Formatting erases it so it can be written again.',
+    [['Dismiss'], ['Format tag', () => start('format', {confirmed: r.uid}), 'danger']]);
+  if (own) { choose(own.id); say('ok', `✓ ${d.name} read: ${d.holds}`); return; }
+  one = null; $('#q').value = '';
+  unknownUid = {uid: r.uid, ids: d.hits.length ? d.hits.map(s => s.id) : null};
+  say('ok', `✓ ${d.name}: ${d.holds}`);
+}
+window.onRfid = async r => {
+  const j = job; job = null;
+  if (!j) return;
+  if (r.error) { say('err', r.error); render(); return; }
+  if (r.op === 'read') { say('', ''); onRead(r); render(); return; }
+  if (r.ask) {
+    const d = describe(r), own = spools.find(s => s.uids.includes(r.uid));
+    const on = own ? `It belongs to ${label(own)}.` : 'If it came on a new QIDI or Creality spool, dismiss this and use another tag.';
+    say('', '');
+    ask(j.op === 'format' ? 'Format this tag?' : 'This tag isn\'t empty', `${d.name} holding ${d.holds}. ${on} ${j.op === 'format' ? 'Formatting erases it so it can be written again.' : 'Erase it and write the new spool?'}`,
+      [['Dismiss', () => { app.cancel(); render(); }], [j.op === 'format' ? 'Format tag' : 'Erase and write', () => { const {op, ...rest} = j; start(op, {...rest, confirmed: r.uid}); }, 'danger']]);
+    render(); return;
+  }
+  try {
+    if (r.op === 'format') { await api('/api/rfid/formatted', {uid: r.uid}); await load(); say('ok', '✓ Tag formatted. It is blank now.'); }
+    else { await api(`/api/rfid/${j.spool}/written`, {uid: r.uid, kind: j.kind, value: j.value}); await load(); say('ok', `✓ ${j.kind === 'qidi' ? 'QIDI' : 'Creality'} tag written and checked: ${label(byId(j.spool))}`); }
+  } catch (e) { say('err', `The tag is ${r.op === 'format' ? 'formatted' : 'written'}, but Spoolman could not be updated: ${e.message}`); }
+  render();
+};
+
+// ---- buttons
+$('#read').onclick = () => start('read');
+$('#write').onclick = () => start('write');
+$('#format').onclick = () => start('format');
+$('#other').onclick = () => { if (job) { app.cancel(); job = null; } one = null; unknownUid = null; $('#q').value = ''; say('', ''); render(); };
+$('#q').oninput = render;
+$('#list').onclick = async e => {
+  const b = e.target.closest('[data-id]'); if (!b) return;
+  if (b.dataset.id === 'all') { unknownUid.ids = null; render(); return; }
+  const id = +b.dataset.id, tagged = unknownUid; unknownUid = null;
+  choose(id);
+  if (tagged) try { await api(`/api/rfid/${id}/tag`, {uid: tagged.uid}); byId(id).uids.push(tagged.uid); say('ok', '✓ This tag is remembered for this spool.'); }
+    catch (err) { say('err', 'Could not remember the tag: ' + err.message); }
+};
+$('#kind').onclick = e => { const b = e.target.closest('[data-k]'); if (!b || job) return; kind = b.dataset.k;
+  try { localStorage.setItem('spoolswitch.tagKind', kind); } catch (err) {} render(); };
+$('#what').onchange = e => { if (e.target.id === 'mat') { picks[one] = e.target.value; render(); } };
+async function load() {
+  const r = await api('/api/rfid');
+  mats = r.creality_materials; cfg = r.cfg;
+  spools = r.spools.map(s => ({...s, find: `#${s.id} ${s.brand} ${s.type} ${s.name} ${s.location}`.toLowerCase()}));
+  render();
+}
+$('#noApp').hidden = !!app;
+load().catch(e => { $('#count').textContent = 'Could not load: ' + e.message; });
+</script>
+</body>
+</html>

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e2747">
+<title>SpoolSwitch · OrcaSlicer</title>
+<link rel="icon" href="/static/icons/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<style>
+:root{--bg:#121829;--card:#1c2440;--line:#2d3961;--fg:#eef1f8;--dim:#93a0bf;--acc:#2dd4bf;--hot:#ff7f3f;--warn:#f5a524;--bad:#ff5d5d}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;max-width:980px;background:linear-gradient(160deg,#212d4f,#121829 340px) no-repeat,var(--bg);color:var(--fg);font:16px/1.35 system-ui,sans-serif;padding:12px max(12px,env(safe-area-inset-right)) 40px}
+button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#0e1424;font-weight:600}
+button:disabled{opacity:.5}
+input,select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 11px;min-width:0;width:100%}
+.hint{color:var(--dim);font-size:14px;margin:0 0 10px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.row input{flex:1;min-width:200px;width:auto}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:transparent}
+.seg button[aria-pressed=true]{background:var(--acc);color:#0e1424;font-weight:600}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+.head{display:flex;gap:10px;align-items:center;margin-bottom:10px}.head b{flex:1;min-width:0;font-weight:600}
+.head small,.kind small{color:var(--dim);font-size:13px;font-weight:400}
+.sw{width:26px;height:26px;border-radius:6px;border:1px solid var(--line);flex:none}
+.kinds{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px}
+.kind>div:first-child{display:flex;justify-content:space-between;margin-bottom:4px;font-size:14px}
+.t{font-size:14px;margin-top:6px;color:#c5cde2}.t b{color:var(--fg)}
+.none{color:var(--warn)!important}
+.own{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
+.own label{font-size:13px;color:var(--dim)}.own p{grid-column:1/-1;margin:0}
+.msg{margin:8px 0}.msg.bad{color:var(--warn)}
+.more{display:block;margin:10px auto}
+</style>
+</head>
+<body>
+<div id="top" data-tab="orca"></div><script src="/static/nav.js?v=2"></script>
+<p class="hint">The stock OrcaSlicer profile each filament uses, on the QIDI printers and on the i7s. The SpoolSwitch Slots plugin uses
+these as they are shown, saved or not. Saving writes the names to Spoolman, where they then stay the same until you change them.</p>
+<div class="row"><button class="pri" id="saveAll" disabled>Save to Spoolman</button><span id="msg" class="msg" role="status">Loading…</span></div>
+<div class="row"><input type="search" id="q" placeholder="Search brand, type, color" aria-label="Search filaments">
+  <div class="seg" id="filter" role="group" aria-label="Show"><button data-f="all" aria-pressed="true">All</button><button data-f="stand-in" aria-pressed="false">Stand-ins</button><button data-f="none" aria-pressed="false">No profile</button></div></div>
+<p class="hint" id="count"></p>
+<div id="list"></div><button class="more" id="more" hidden>Show more</button>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {cache: 'no-store'});
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j && (typeof j.detail === 'string' ? j.detail : j.error)) || r.statusText);
+  return j;
+}
+const KINDS = [['qidi', 'Q2 and Plus 5'], ['creality', 'i7s']], PAGE = 40;
+const FROM = {saved: 'saved in Spoolman', brand: 'the brand\'s own', 'stand-in': 'stand-in', none: 'none found'};
+let rows = [], names = {}, fields = [], filter = 'all', shown = PAGE, open = new Set();
+const say = (t, bad) => { $('#msg').textContent = t; $('#msg').className = 'msg' + (bad ? ' bad' : ''); };
+const pair = (a, b) => a == null && b == null ? '?' : a === b || b == null ? a : a == null ? b : `${a} / ${b}`;
+
+function temps(k, t) {
+  return `Nozzle <b>${pair(t.first, t.nozzle)}</b>, bed <b>${pair(t.smooth, t.textured)}</b>` + (k === 'qidi' ? `, chamber <b>${t.chamber || 'off'}</b>` : '') + ' °C';
+}
+function card(r) {
+  const own = Object.keys(r.settings).length;
+  return `<div class="card" data-id="${r.id}"><div class="head"><span class="sw" style="background:#${esc(r.color || '333')}"></span><b>${esc(r.label)}
+      <small>${r.spools.map(i => '#' + i).join(', ')}</small></b><button data-act="own" aria-expanded="${open.has(r.id)}">Own settings${own ? ` (${own})` : ''}</button></div>
+    <div class="kinds">${KINDS.map(([k, title]) => `<div class="kind"><div><span>${title}</span><small class="${r[k].from === 'none' || !r[k].known ? 'none' : ''}">${r[k].profile && !r[k].known ? 'not in OrcaSlicer 2.5.4' : FROM[r[k].from]}</small></div>
+      <select data-k="${k}" aria-label="Profile on the ${title}"><option value="">Automatic</option>${(r[k].known ? [] : r[k].profile ? [r[k].profile] : []).concat(names[k]).map(n =>
+        `<option${n === r[k].profile ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select><div class="t">${temps(k, r[k].temps)}</div></div>`).join('')}</div>
+    ${open.has(r.id) ? `<div class="own"><p class="hint">Fill in only what should differ from the profile, in °C. A value here wins on every printer.${
+        r.old.nozzle || r.old.bed ? ` Spoolman's own Extruder temp (${r.old.nozzle || 'empty'}) and Bed temp (${r.old.bed || 'empty'}) are used too, unless you fill in the same setting here.` : ''}</p>
+      ${fields.map(f => `<label>${esc(f.name)}${f.type === 'boolean' ? `<select data-s="${f.key}"><option value=""></option><option value="1"${r.settings[f.key] === true ? ' selected' : ''}>On</option><option value="0"${r.settings[f.key] === false ? ' selected' : ''}>Off</option></select>`
+        : `<input type="number" inputmode="numeric" min="0" max="400" data-s="${f.key}" value="${r.settings[f.key] ?? ''}">`}</label>`).join('')}
+      <p><button class="pri" data-act="save">Save these</button></p></div>` : ''}</div>`;
+}
+function render() {
+  const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = rows.filter(r => words.every(w => r.find.includes(w)) && (filter === 'all' || KINDS.some(([k]) => r[k].from === filter)));
+  $('#count').textContent = `${list.length} filament${list.length === 1 ? '' : 's'}`;
+  $('#list').innerHTML = list.slice(0, shown).map(card).join(''); $('#more').hidden = list.length <= shown;
+  const n = unsaved().length;
+  $('#saveAll').disabled = !n; $('#saveAll').textContent = n ? `Save ${n} filament${n === 1 ? '' : 's'} to Spoolman` : 'All saved in Spoolman';
+}
+const unsaved = () => rows.map(r => ({id: r.id, profiles: Object.fromEntries(KINDS.filter(([k]) => r[k].profile && r[k].from !== 'saved').map(([k]) => [k, r[k].profile])), settings: {}}))
+  .filter(i => Object.keys(i.profiles).length);
+async function save(items, done) {
+  say('Saving…');
+  try { const r = await api('/api/orca/profiles', items); await load();
+    say(r.errors.length ? 'Not saved: ' + r.errors.join('; ') : done(r.written), r.errors.length > 0);
+  } catch (e) { say(e.message, true); render(); }
+}
+async function load() {
+  const r = await api('/api/orca/profiles');
+  names = r.profiles; fields = r.fields;
+  rows = r.filaments.map(f => ({...f, find: `${f.label} ${f.spools.map(i => '#' + i).join(' ')} ${f.qidi.profile} ${f.creality.profile}`.toLowerCase()}));
+  render();
+}
+$('#saveAll').onclick = () => { const items = unsaved();
+  if (confirm(`Write the OrcaSlicer profile names of ${items.length} filaments to Spoolman?`)) save(items, n => `Saved on ${n} filaments.`); };
+$('#q').oninput = () => { shown = PAGE; render(); };
+$('#more').onclick = () => { shown += PAGE; render(); };
+$('#filter').onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; filter = b.dataset.f; shown = PAGE;
+  document.querySelectorAll('#filter button').forEach(x => x.setAttribute('aria-pressed', x === b)); render(); };
+$('#list').onchange = e => { const k = e.target.dataset.k; if (!k) return;
+  save([{id: +e.target.closest('.card').dataset.id, profiles: {[k]: e.target.value || null}, settings: {}}], () => 'Saved.'); };
+$('#list').onclick = e => { const b = e.target.closest('[data-act]'); if (!b) return;
+  const box = b.closest('.card'), id = +box.dataset.id, r = rows.find(x => x.id === id);
+  if (b.dataset.act === 'own') { open.has(id) ? open.delete(id) : open.add(id); render(); return; }
+  const settings = {};
+  for (const el of box.querySelectorAll('[data-s]')) {
+    const f = fields.find(x => x.key === el.dataset.s), v = el.value === '' ? null : f.type === 'boolean' ? el.value === '1' : Math.round(+el.value);
+    if (v !== (r.settings[f.key] ?? null)) settings[f.key] = v;
+  }
+  Object.keys(settings).length ? save([{id, profiles: {}, settings}], () => 'Saved.') : say('Nothing changed.');
+};
+load().then(() => say('')).catch(e => say('Could not load: ' + e.message, true));
+</script>
+</body>
+</html>

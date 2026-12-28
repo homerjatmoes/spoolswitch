@@ -70,6 +70,14 @@ The QR code is read by SpoolSwitch and by Spoolman. 3DFP labels already on spool
   <div id="tFill"></div><div id="tLeft"></div>
 </details>
 
+<details class="card" id="colors" hidden><summary>Missing colors <small id="cSum"></small></summary>
+  <p class="hint" style="margin-top:8px">Multicolor filaments with fewer than two colors in Spoolman. Their colors come from 3DFP, and nothing is
+  written to Spoolman until you press the button for it.</p>
+  <div class="row"><button id="cLook"></button><button class="pri" id="cWrite"></button></div>
+  <div class="msg" id="cMsg" role="status"></div>
+  <div id="cFill"></div><div id="cLeft"></div>
+</details>
+
 <details class="card" id="logos" hidden><summary>Logos <small id="lSum"></small></summary>
   <p class="hint">Upload a picture of a brand's logo (PNG, JPG or WebP). It's turned into black on transparent, trimmed and
   scaled to 400 px wide, the way the label logo repo asks, and kept on your server in <code>appdata/spoolswitch/logos</code>,
@@ -194,6 +202,35 @@ $('#tWrite').onclick = async () => {
     await load(); await temps();
   } catch (e) { say(e.message, true); } finally { $('#tWrite').disabled = false; }
 };
+// ---- missing colors
+let cTimer = 0;
+function cSay(text, bad) { $('#cMsg').textContent = text; $('#cMsg').className = 'msg' + (bad ? ' bad' : ''); }
+function showColors(t) {
+  clearTimeout(cTimer);
+  const n = t.to_look_up + t.fill.length + t.left.length;
+  if (n || t.running) $('#colors').hidden = false;
+  $('#cSum').textContent = `${n} filament${n === 1 ? '' : 's'}`;
+  $('#cLook').hidden = !t.enabled || (!t.to_look_up && !t.running);
+  $('#cLook').disabled = t.running;
+  $('#cLook').textContent = t.running ? `Looking up ${t.done} of ${t.total}…` : `Look up ${t.to_look_up} on 3DFP`;
+  $('#cWrite').hidden = !t.fill.length || t.running;
+  $('#cWrite').textContent = `Write ${t.fill.length} to Spoolman`;
+  if (t.error) cSay(`The lookup ${t.error}`, true);
+  $('#cFill').innerHTML = t.fill.length ? `<b>Ready to write</b><div class="list">${t.fill.map(i => `<div><span>${esc(i.label)}</span><span>${i.colors.map(c =>
+    `<span title="${c}" style="display:inline-block;width:22px;height:22px;margin-left:4px;border-radius:5px;border:1px solid var(--line);background:${c}"></span>`).join('')}</span></div>`).join('')}</div>` : '';
+  $('#cLeft').innerHTML = rows('To enter by hand in Spoolman', t.left, i => i.why);
+  if (t.running) cTimer = setTimeout(colors, 2000);
+}
+async function colors() { try { showColors(await api('/api/colors')); } catch (e) { cSay(e.message, true); } }
+$('#cLook').onclick = async () => { cSay(''); try { showColors(await api('/api/colors/look-up', 'POST')); } catch (e) { cSay(e.message, true); } };
+$('#cWrite').onclick = async () => {
+  $('#cWrite').disabled = true;
+  try {
+    const r = await api('/api/colors/write', 'POST');
+    cSay(`Wrote colors for ${r.written} filament${r.written === 1 ? '' : 's'}.` + (r.errors.length ? ' Not written: ' + r.errors.join('; ') : ''), r.errors.length > 0);
+    await load(); await colors();
+  } catch (e) { cSay(e.message, true); } finally { $('#cWrite').disabled = false; }
+};
 // ---- missing prices
 async function prices() {
   const p = await api('/api/prices'), n = p.missing.length, one = n === 1 ? '' : 's';
@@ -244,6 +281,7 @@ $('#lFile').onchange = async () => {
     $('#lMsg').textContent = `Saved the ${logoFor} logo.`; await logos(); await load();
   } catch (e) { $('#lMsg').className = 'msg bad'; $('#lMsg').textContent = `${logoFor}: ${e.message}`; }
 };
+colors();
 logos().catch(() => {});
 prices().catch(() => {});
 load().catch(e => { $('#count').textContent = e.message; });

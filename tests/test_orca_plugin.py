@@ -88,3 +88,29 @@ def test_fetch_slots_refuses_unset_address():
         sp.fetch_slots(sp.DEFAULT_CONFIG["spoolswitch_url"])
     with pytest.raises(RuntimeError):
         sp.fetch_slots("")
+
+
+STOCK = [{"name": n, "type": t, "compatible": c, "visible": v} for n, t, c, v in (
+    ("PolyLite ABS @System", "ABS", False, True), ("PolyLite ABS @Qidi Q2 0.4 nozzle", "ABS", True, False),
+    ("PolyLite ABS @Qidi X-Plus 5 0.4 nozzle", "ABS", False, False), ("Generic ABS @Qidi Q2 0.4 nozzle", "ABS", True, True),
+    ("Bambu ABS @Qidi Q2 0.4 nozzle", "ABS", True, False), ("CR-PLA @SPARKX i7-all", "PLA", False, False), ("CR-PLA @K1-all", "PLA", False, False))]
+
+
+def test_stock_profile_for_the_printer():
+    q2, plus5, den = ({"name": n} for n in ("Qidi Q2", "Qidi Plus 5", "Creality SPARKX i7 - Den"))
+    abs_ = {"label": "1", "material": "ABS", "profile": "PolyLite ABS"}
+    assert sp.parent_for(abs_, q2, STOCK) == ("PolyLite ABS @Qidi Q2 0.4 nozzle", "")          # not ticked, still used
+    assert sp.parent_for(abs_, plus5, STOCK, False)[0] == "PolyLite ABS @Qidi X-Plus 5 0.4 nozzle"
+    assert sp.parent_for(abs_, den, STOCK, False)[0] == "PolyLite ABS @System"
+    assert sp.parent_for({"material": "PLA", "profile": "CR-PLA"}, den, STOCK, False)[0] == "CR-PLA @SPARKX i7-all"
+    name, note = sp.parent_for({**abs_, "profile": "Gone ABS"}, q2, STOCK)
+    assert name == "Generic ABS @Qidi Q2 0.4 nozzle" and "Gone ABS" in note
+    assert sp.parent_for({"material": "ABS"}, q2, STOCK) == ("Generic ABS @Qidi Q2 0.4 nozzle", "")   # an older SpoolSwitch
+
+
+def test_settings_from_spoolswitch_win():
+    p = sp.build_preset({"spool_id": 1, "brand": "X", "name": "Y", "nozzle_temp": 200, "bed_temp": 60, "settings": {
+        "nozzle_temperature": 245, "chamber_temperature": 0, "eng_plate_temp": 90, "post_process": 1}}, "PolyLite ABS @System")
+    assert p["nozzle_temperature"] == ["245"] and p["chamber_temperature"] == ["0"] and p["eng_plate_temp"] == ["90"]
+    assert "post_process" not in p and "hot_plate_temp" not in p
+    assert "nozzle_temperature" not in sp.build_preset({"spool_id": 1, "settings": {}}, "PolyLite ABS @System")

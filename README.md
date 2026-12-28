@@ -105,20 +105,27 @@ Chrome's Web NFC can't read or write MIFARE Classic, so the tag itself is writte
 spec lists materials 1-50; materials past that (anything you added to the list) are flagged because the printer may reject them.
 The stock firmware also shows every vendor as QIDI unless its `box_rfid` module is patched.
 
-### Android app: write tags in one tap
+### Android app and its RFID tab
 
-`android/` is a small Android app: SpoolSwitch in a WebView, plus one native function for the Tags page. Inside the app
-each spool gets a **Write tag** button: tap it, hold the tag to the back of the phone, and it writes block 4, reads it back to
-check, and marks the spool as written in Spoolman. Nothing to export, import or search for. Outside the app (Chrome) the
-button isn't there and **Copy hex** / **.mct** work as before.
+`android/` is a small Android app: SpoolSwitch in a WebView, plus native functions for tags. Inside the app the **RFID** tab
+takes the place of Tags (the menu still opens the Tags page). It has three buttons:
 
-- It writes only block 4 of sector 1, never a sector trailer, and only on tags whose keys are the factory ones (`FF..` or
-  QIDI's `D3F7..`). The phone's NFC chip must support MIFARE Classic (MIFARE Classic Tool working on it means it does).
-- The camera works in the app too, so slot and spool scanning work there as well.
-- **Get it:** GitHub builds it (`.github/workflows/android.yml`) and publishes the APK as the `android-latest`
-  release. Open the repo's Releases page on the phone, download `SpoolSwitch-Tag-Writer.apk`, install it (Android asks to
-  allow installs from the browser; it is a debug-signed build, so Play Protect may warn). First launch asks for your SpoolSwitch address; **Change address** in the menu changes it.
-- Rebuilding: any push touching `android/` runs the workflow; **Actions > Android app > Run workflow** does it by hand.
+- **Read** shows the spool a tag belongs to, in a box with the spool's color. The tag's serial number is kept in the spool's
+  Spoolman field `tag_uid`, so the exact spool comes up. For a tag written before that, pick the spool once.
+- **Write** puts the chosen spool on the tag, for a QIDI printer (as on the Tags page) or for a Creality CFS (maker Creality, a
+  material code, the exact color). It reads the tag back to check it and marks the spool in Spoolman (`qidi_tag`, `creality_tag`).
+- **Format** makes a tag blank again, also one written as a Creality tag. A tag that holds something is never erased without asking,
+  unless it is the chosen spool's own tag.
+
+How it treats a tag:
+- Only sectors 1 and 2 are touched. A Creality tag's sector 1 is encrypted and locked with a key worked out from the tag's serial
+  number; the method is documented by the community in [DnG-Crafts/K2-RFID](https://github.com/DnG-Crafts/K2-RFID), not by Creality, so a
+  printer update could change it. Writing one sets that key; formatting puts the factory key back. The access bits are kept, and checked first.
+- A tag with any other key can't be read or formatted, and is left alone. The older Tags page still writes block 4 only.
+- The phone's NFC chip must support MIFARE Classic (MIFARE Classic Tool working on it means it does). The camera works in the app too.
+- **Get it:** GitHub builds it (`.github/workflows/android.yml`) on every push that touches `android/`, and publishes the APK from `main` as the
+  `android-latest` release. Open the repo's Releases page on the phone and download `SpoolSwitch-Tag-Writer.apk`. Each build is signed with
+  a new debug key, so **uninstall the old version first**, then enter your SpoolSwitch address again. Update SpoolSwitch itself before the app.
 
 ## 3DFP sync
 
@@ -186,6 +193,11 @@ catches up after the reset.
 `#RRGGBBAA` for see-through filament (`00` is clear). `color_direction` is `coaxial` (side by side) or
 `longitudinal` (one after another, a gradient) for multicolor filament, otherwise `null`. It changes nothing. The Thingport tool [thingport-spoolswitch-shelf](https://github.com/homerjatmoes/thingport-spoolswitch-shelf) syncs its shelf from it.
 
+## Missing colors
+
+**Spool labels > Missing colors** lists multicolor filaments (dual, rainbow, gradient...) with fewer than two colors in Spoolman, looks the colors up on
+3DFP, and writes them after you press the button.
+
 ## Dev
 `pip install -r requirements-dev.txt && pytest` (fake Spoolman + Moonraker, no network).
 `CONFIG_FILE=./config.yaml DATA_DIR=./data python -m app.main`
@@ -195,8 +207,22 @@ catches up after the reset.
 
 `orcaslicer-plugins/spoolswitch_slots.py` is a single-file OrcaSlicer 2.5+ plugin. In OrcaSlicer: Plugins > Install local plugin, pick the file, tick Activate. After installing, open File > Plugins, select SpoolSwitch Slots and set `spoolswitch_url` in its Config tab (plus `printer_map` only if two printers share a preset name, and `auto_run`). The setting is stored per computer.
 
-Run **Plugins > Run > SpoolSwitch Slots: Load printer slots**. It reads `GET /api/orca/slots` (what Spoolman Locations say is in each slot), writes one filament preset per loaded spool (`<Brand> <Name> (SS<id>)`, color, temperatures, vendor from Spoolman) into a local bundle `spoolswitch_slots`, reloads it, and assigns the presets to the plate's filament slots for the selected printer. The printer is matched by its Moonraker address, then by name.
+Run **Plugins > Run > SpoolSwitch Slots: Load printer slots**. It reads `GET /api/orca/slots` (what Spoolman Locations say is in each slot), writes one filament preset per loaded spool (`<Brand> <Name> (SS<id>)`, built on a stock OrcaSlicer profile, with the color, vendor and any settings of your own from Spoolman) into a local bundle `spoolswitch_slots`, reloads it, and assigns the presets to the plate's filament slots for the selected printer. The printer is matched by its Moonraker address, then by name.
 
 Limits: the plate must already have as many filament slots as the printer (OrcaSlicer's plugin API can't add slots or set a slot's color; the color comes from the preset). Usage accounting stays with Moonraker/Spoolman: the plugin never books usage.
 
 Automatic run (plugin v0.2.0+; v0.2.1 stops writing cool and engineering plate temperatures): with `auto_run` true (the default, in the Config tab) the plugin loads the slots by itself when you start or open a project and when you switch to a different printer preset, replacing every slot. Set it to false for manual runs only.
+
+### Which stock profile a spool uses
+
+The **OrcaSlicer** tab shows the profile picked for every filament, on the QIDI printers and on the i7s, with the temperatures that result.
+
+1. A name saved in Spoolman (filament fields `orca_profile_qidi` and `orca_profile_i7`) always wins. **Save to Spoolman** writes the picks there.
+2. Else the brand's own profile, matched by material and type ("Overture" + "PLA" + "Matte" is Overture Matte PLA). The plugin takes the version tuned
+   for the printer where OrcaSlicer has one.
+3. Else a stand-in from `app/orca_rules.yaml`, which differs per kind of printer. To change one, put those lines in `orca_rules.yaml` in the data folder and restart.
+
+**Own settings** are optional filament fields for nozzle, each bed plate and the chamber; one that is filled in wins on every printer. Spoolman's
+Extruder temp and Bed temp count too. On the QIDI printers the chamber temperature comes from the rules when the profile has none,
+since OrcaSlicer's any-printer profiles never set it. The list of stock profiles is `app/orca_catalog.json`, made from OrcaSlicer 2.5.4 by
+`scripts/build_orca_catalog.py`. Needs plugin v0.4.0; older versions keep working as before.

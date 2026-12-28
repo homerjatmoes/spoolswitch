@@ -101,11 +101,14 @@ class World:
             m = re.fullmatch(r"/api/v1/filament/(\d+)", path)
             if m and req.method == "PATCH":
                 hits = [s["filament"] for s in self.spools.values() if s["filament"].get("id") == int(m.group(1))]
-                for f in hits:           # Spoolman merges extra fields by key, and refuses ones it doesn't know
-                    extra = json.loads(req.content)["extra"]
-                    if set(extra) - set(self.filament_fields):
-                        return httpx.Response(400, json={"message": "Unknown extra field"})
-                    f["extra"] = {**(f.get("extra") or {}), **extra}
+                body = json.loads(req.content)
+                extra = body.pop("extra", None) or {}
+                if set(extra) - set(self.filament_fields):      # Spoolman refuses extra fields it doesn't know
+                    return httpx.Response(400, json={"message": "Unknown extra field"})
+                for f in hits:           # it merges them by key, and null empties one
+                    f.update(body)
+                    if extra:
+                        f["extra"] = {k: v for k, v in {**(f.get("extra") or {}), **extra}.items() if v is not None}
                 return httpx.Response(200, json=hits[0]) if hits else httpx.Response(404)
             if path == "/api/v1/field/filament":
                 return httpx.Response(200, json=[{"key": k, **v} for k, v in self.filament_fields.items()])

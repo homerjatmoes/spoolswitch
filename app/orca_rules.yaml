@@ -1,0 +1,79 @@
+# Which stock OrcaSlicer filament profile stands in when a brand has none of its own.
+# To change something, copy only those lines (with the headings above them) to orca_rules.yaml in the data folder
+# (appdata/spoolswitch on Unraid) and restart: that file is laid over this one.
+#
+# qidi / creality   the kind of printer, as in config.yaml
+# PLA, PETG-CF ...  the material; "other" covers the ones not listed
+# matte, silk ...   the type, found in the spool's material or name; "any" covers the rest
+# A profile that OrcaSlicer doesn't have is skipped, so a list is tried in order.
+
+unknown:
+  qidi:
+    PLA: &bambu_pla
+      any: Bambu PLA Basic
+      matte: Bambu PLA Matte
+      silk: Bambu PLA Silk
+      marble: Bambu PLA Marble
+      galaxy: Bambu PLA Galaxy
+      sparkle: Bambu PLA Sparkle
+      metal: Bambu PLA Metal
+      glow: Bambu PLA Glow
+      luminous: Bambu PLA Glow
+      translucent: Bambu PLA Translucent
+      wood: Bambu PLA Wood
+      tough: Bambu PLA Tough
+      aero: Bambu PLA Aero
+    PLA-CF: {any: Bambu PLA-CF}
+    PETG: {any: QIDI PETG Basic}
+    PETG-CF: {any: QIDI PETG-CF}
+    PETG-GF: {any: QIDI PETG-GF}
+    PET-CF: {any: QIDI PET-CF}
+    PET-GF: {any: QIDI PET-GF}
+    TPU: {any: QIDI TPU 95A-HF, aero: QIDI TPU-Aero}
+    TPU-GF: {any: QIDI TPU-GF}
+    ABS: {any: PolyLite ABS}
+    ABS-GF: {any: QIDI ABS-GF}
+    ASA: {any: QIDI ASA, aero: QIDI ASA-Aero}
+    ASA-CF: {any: QIDI ASA-CF}
+    PC: {any: Generic PC}               # QIDI's own version for the Q2 and Plus 5
+    PC-ABS: {any: [QIDI PC-ABS-FR, QIDI PC/ABS-FR]}
+    PA: {any: QIDI UltraPA}
+    PA-CF: {any: QIDI PA12-CF, paht: QIDI PAHT-CF, pa6: [QIDI PA6-CF, QIDI PA12-CF]}
+    PA-GF: {any: QIDI PAHT-GF}
+    PPS-CF: {any: QIDI PPS-CF}
+    PPS-GF: {any: QIDI PPS-GF}
+  creality:
+    PLA: &creality_pla
+      any: [CR-PLA, Ender-PLA, Hyper PLA]
+      matte: CR-PLA Matte
+      silk: CR-Silk
+      neon: CR-PLA Fluo
+      marble: Hyper Marble
+      sparkle: Hyper Stardust
+      glow: Hyper Luminous
+      luminous: Hyper Luminous
+    PLA-CF: {any: Hyper PLA-CF}
+    PETG: {any: [CR-PETG, Hyper PETG]}
+    PETG-CF: {any: Hyper PETG-CF}
+    TPU: {any: [CR-TPU, HP-TPU]}
+    ABS: {any: PolyLite ABS}            # Creality ships no ABS profile for the i7
+
+# Brands with a stand-in of their own, tried before "unknown".
+brands:
+  MarsWork:
+    qidi: {PLA: *bambu_pla}
+    creality: {PLA: *bambu_pla}
+  Soleyin:                              # a Creality brand: types it has no profile for use Creality's
+    creality:
+      PLA: {any: Soleyin Ultra PLA}
+      PETG: {any: Soleyin Basic PETG}
+
+# Chamber temperature on the QIDI printers, used when the chosen profile has none. OrcaSlicer's any-printer
+# profiles never do. A chamber temperature filled in on the filament in Spoolman wins.
+chamber:
+  ABS: 55
+  ASA: 55
+  ASA-CF: 55
+  PC-ABS: 55
+  PC: 60
+  PPS-CF: 60

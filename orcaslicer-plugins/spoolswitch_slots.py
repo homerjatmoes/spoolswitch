@@ -6,14 +6,15 @@
 # name = "SpoolSwitch Slots"
 # description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
 # author = "homerjatmoes"
-# version = "0.3.0"
+# version = "0.4.0"
 # ///
 """SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
 
 Plugins > Run > "SpoolSwitch Slots: Load printer slots":
   1. asks SpoolSwitch (GET /api/orca/slots) which spool sits in each slot of each printer,
-  2. writes one filament preset per loaded spool (color, temperatures, vendor from Spoolman) into a local
-     preset bundle called "spoolswitch_slots" and reloads it,
+  2. writes one filament preset per loaded spool into a local preset bundle called "spoolswitch_slots" and reloads
+     it. Each is built on the stock OrcaSlicer profile SpoolSwitch names for that spool and printer, with the color
+     and any settings filled in in Spoolman on top,
   3. puts those presets into the plate's filament slots for the printer that is selected in OrcaSlicer.
 
 The printer is matched by its Moonraker address (the preset's print_host against `host` in SpoolSwitch's
@@ -47,6 +48,11 @@ DEFAULT_CONFIG = {
 BUNDLE = "spoolswitch_slots"
 PREFIX = f"_local/{BUNDLE}/"
 TIMEOUT = 8.0
+PLATES = ("supertack_plate_temp", "cool_plate_temp", "textured_cool_plate_temp", "eng_plate_temp", "hot_plate_temp",
+          "textured_plate_temp")
+# The only settings taken from SpoolSwitch.
+SETTINGS = {"nozzle_temperature", "nozzle_temperature_initial_layer", "chamber_temperature", "chamber_minimal_temperature",
+            "activate_chamber_temp_control", *PLATES, *(p + "_initial_layer" for p in PLATES)}
 
 
 # ---- pure logic (no OrcaSlicer needed; tested outside it) -------------------------------------------------------
@@ -119,7 +125,11 @@ def build_preset(slot: dict, parent: str) -> dict:
     }
     if slot.get("brand"):
         preset["filament_vendor"] = [slot["brand"]]
+    settings = slot.get("settings")
     nozzle, bed = _num(slot.get("nozzle_temp")), _num(slot.get("bed_temp"))
+    if isinstance(settings, dict):     # SpoolSwitch 1.7 and newer; 0 is a real value here (a cold chamber)
+        preset.update({k: [str(v)] for k, v in settings.items() if k in SETTINGS and isinstance(v, int)})
+        nozzle = bed = None            # already among the settings
     if nozzle:
         preset["nozzle_temperature"] = [_fmt(nozzle)]
         preset["nozzle_temperature_initial_layer"] = [_fmt(nozzle)]
@@ -147,6 +157,35 @@ def pick_parent(material: str, candidates: list[dict]) -> str | None:
     return pool[0]["name"]
 
 
+def pick_profile(slot: dict, printer: dict, candidates: list[dict], selected: bool = True) -> str | None:
+    """The version of the stock profile SpoolSwitch named ("PolyLite ABS") that suits this printer:
+    "PolyLite ABS @Qidi Q2 0.4 nozzle", else the any-printer "PolyLite ABS @System". None if OrcaSlicer lacks it.
+    selected: whether this is the printer selected in OrcaSlicer, the one `compatible` is about."""
+    want = str(slot.get("profile") or "").strip().lower()
+    if not want:
+        return None
+    pool = [c for c in candidates if c["name"].split(" @")[0].strip().lower() == want]
+    if not pool:
+        return None
+    # For a printer that isn't selected, the model in its name decides ("Q2", "i7").
+    words = {w for w in re.findall(r"[a-z0-9]+", str(printer.get("name") or "").lower()) if len(w) > 1 or w.isdigit()}
+    fits = lambda c: len(words & set(re.findall(r"[a-z0-9]+", c["name"].split(" @", 1)[-1].lower())))
+    pool.sort(key=lambda c: (selected and not c.get("compatible"), -fits(c), "@system" not in c["name"].lower(),
+                             "0.4" not in c["name"], len(c["name"])))
+    return pool[0]["name"]
+
+
+def parent_for(slot: dict, printer: dict, candidates: list[dict], selected: bool = True) -> tuple[str | None, str]:
+    """(the preset to build on, a note if it isn't the one SpoolSwitch named)."""
+    name = pick_profile(slot, printer, candidates, selected)
+    if name:
+        return name, ""
+    # Presets not ticked in OrcaSlicer's filament list only serve when named.
+    name = pick_parent(slot.get("material", ""), [c for c in candidates if c.get("visible", True)])
+    wanted = slot.get("profile")
+    return name, f"slot {slot.get('label')}: OrcaSlicer has no \"{wanted}\", used {name}" if wanted and name else ""
+
+
 def plan_slots(printer: dict, plate_slots: int, candidates: list[dict]) -> tuple[list[tuple[int, dict, str]], list[str]]:
     """[(plate slot 1-based, spool slot, parent preset)] and notes about what could not be placed."""
     plan, notes = [], []
@@ -159,7 +198,9 @@ def plan_slots(printer: dict, plate_slots: int, candidates: list[dict]) -> tuple
         if n > plate_slots:
             notes.append(f"slot {s.get('label', n)}: the plate has only {plate_slots} filament slot(s)")
             continue
-        parent = pick_parent(s.get("material", ""), candidates)
+        parent, note = parent_for(s, printer, candidates)
+        if note:
+            notes.append(note)
         if not parent:
             notes.append(f"slot {s.get('label', n)}: no system preset for material {s.get('material') or '?'}")
             continue
@@ -182,7 +223,7 @@ def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
         if old.name not in keep:
             old.unlink()
     with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.3.0"}, handle, indent=2)
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.0"}, handle, indent=2)
     return target
 
 
@@ -257,8 +298,8 @@ def take_snapshot() -> dict | None:
         cands = []
         for i in range(fil.size()):
             p = fil.preset(i)
-            if p.is_system and p.is_visible:
-                cands.append({"name": str(p.name), "type": _first(p.config_value("filament_type")),
+            if p.is_system:     # also those not ticked in the filament list: a preset can be built on them
+                cands.append({"name": str(p.name), "visible": bool(p.is_visible), "type": _first(p.config_value("filament_type")),
                               "compatible": bool(getattr(p, "is_compatible", True))})
         _snap.update(
             printer=str(getattr(bundle.printers.selected_preset(), "name", "") or ""),
@@ -288,7 +329,7 @@ def run(cfg: dict) -> str:
         for s in p.get("slots", []):
             if s.get("spool_id") is None:
                 continue
-            parent = pick_parent(s.get("material", ""), snap["candidates"])
+            parent, _ = parent_for(s, p, snap["candidates"], p is printer)
             if parent:
                 presets[preset_name(s)] = build_preset(s, parent)
     root = orca_root()
@@ -318,7 +359,7 @@ def run(cfg: dict) -> str:
     if failed:
         text += ". Failed: " + "; ".join(failed)
     if notes:
-        text += ". Skipped: " + "; ".join(notes)
+        text += ". Notes: " + "; ".join(notes)
     return text + ". A slot's color follows its preset once you re-pick it in the dropdown if it didn't change."
 
 

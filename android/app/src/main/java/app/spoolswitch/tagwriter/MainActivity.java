@@ -29,15 +29,17 @@ import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.Arrays;
 
 /**
- * SpoolSwitch in a WebView, plus one native function for its Tags page: write the 16 bytes of block 4 (sector 1)
- * of a QIDI Box tag. Chrome can't do this itself, because Web NFC doesn't support MIFARE Classic.
+ * SpoolSwitch in a WebView, plus native functions for its RFID page: read, write and format the tags of a QIDI Box and
+ * a Creality CFS (see TagSession). Chrome can't do this itself, because Web NFC doesn't support MIFARE Classic.
  *
- * Only block 4 is ever written, never a sector trailer, so the keys and access bits of a tag can't be damaged.
+ * The older Tags page still works in the app too: it only writes block 4 of sector 1, never a sector trailer.
  */
 public class MainActivity extends Activity {
     private static final String PREFS = "spoolswitch";
@@ -53,6 +55,9 @@ public class MainActivity extends Activity {
     private volatile long pendingAt;
     private volatile boolean reading;                          // a read of block 4 is waiting for a tag
     private volatile long readingAt;
+    private volatile JSONObject job;                           // what the RFID page asked for, waiting for a tag
+    private volatile long jobAt;
+    private volatile Tag lastTag;                              // the tag a question is about: often still at the phone
 
     @Override
     protected void onCreate(Bundle state) {
@@ -95,7 +100,7 @@ public class MainActivity extends Activity {
         if (baseUrl == null) {
             askForUrl(true);
         } else {
-            web.loadUrl(baseUrl + "/tags");
+            web.loadUrl(baseUrl + "/rfid");
         }
         if (nfc == null) {
             Toast.makeText(this, "This phone has no NFC", Toast.LENGTH_LONG).show();
@@ -127,7 +132,7 @@ public class MainActivity extends Activity {
                     }
                     baseUrl = u;
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_URL, u).apply();
-                    web.loadUrl(u + "/tags");
+                    web.loadUrl(u + "/rfid");
                 })
                 .show();
     }
@@ -135,8 +140,9 @@ public class MainActivity extends Activity {
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         menu.add(0, 1, 0, "Change address");
-        menu.add(0, 2, 1, "Tags page");
+        menu.add(0, 2, 1, "RFID page");
         menu.add(0, 3, 2, "Slots page");
+        menu.add(0, 4, 3, "Tags page (all spools)");
         return true;
     }
 
@@ -145,7 +151,7 @@ public class MainActivity extends Activity {
         if (item.getItemId() == 1) {
             askForUrl(false);
         } else if (baseUrl != null) {
-            web.loadUrl(baseUrl + (item.getItemId() == 2 ? "/tags" : "/"));
+            web.loadUrl(baseUrl + (item.getItemId() == 2 ? "/rfid" : item.getItemId() == 4 ? "/tags" : "/"));
         }
         return true;
     }
@@ -190,6 +196,12 @@ public class MainActivity extends Activity {
         if (tag == null) {
             return;
         }
+        final JSONObject wanted = job;
+        if (wanted != null && System.currentTimeMillis() - jobAt <= WRITE_WINDOW_MS) {
+            job = null;
+            new Thread(() -> run(tag, wanted, false)).start();
+            return;
+        }
         if (reading && System.currentTimeMillis() - readingAt <= WRITE_WINDOW_MS) {
             reading = false;
             new Thread(() -> read(tag)).start();
@@ -198,12 +210,111 @@ public class MainActivity extends Activity {
         final byte[] data = pending;
         if (data == null || System.currentTimeMillis() - pendingAt > WRITE_WINDOW_MS) {
             pending = null;
-            status("info", "Tag seen, but nothing is waiting. Press Write tag or Read tag first.");
+            status("info", "Tag seen, but nothing is waiting. Press Read, Write or Format first.");
             return;
         }
         new Thread(() -> write(tag, data)).start();           // NFC I/O must stay off the UI thread
     }
 
+    // ---- the RFID page: one job at a time, answered with window.onRfid({...}) ------------------
+    /**
+     * job: op (read, write, format), kind (qidi, creality), data (32 hex characters, or 96 characters of text),
+     * own (serial numbers of the spool's own tags), confirmed (the serial number the person said may be erased).
+     * retry: the tag may have left the phone since the question was asked; then wait for it instead of failing.
+     */
+    private synchronized void run(Tag tag, JSONObject wanted, boolean retry) {
+        String op = wanted.optString("op"), confirmed = wanted.optString("confirmed");
+        JSONObject out = new JSONObject();
+        TagSession session = null;
+        try {
+            out.put("op", op);
+            try {
+                session = new TagSession(tag);
+            } catch (Exception e) {
+                if (retry) {
+                    waitFor(wanted);
+                    return;
+                }
+                throw e;
+            }
+            String uid = hex(session.uid);
+            out.put("uid", uid);
+            TagSession.Content found = session.read();
+            out.put("kind", found.kind);
+            out.put("block", found.block == null ? "" : hex(found.block));
+            out.put("text", found.text == null ? "" : found.text);
+            if (op.equals("read")) {
+                answer(out, true, "Tag read");
+                return;
+            }
+            if (!confirmed.isEmpty() && !confirmed.equals(uid)) {
+                throw new TagSession.TagError("That is a different tag, so nothing was changed.");
+            }
+            boolean own = op.equals("write") && contains(wanted.optJSONArray("own"), uid);
+            if (!found.kind.equals("blank") && !found.kind.equals("locked") && confirmed.isEmpty() && !own) {
+                lastTag = tag;
+                out.put("ask", true);          // the tag holds something: the page asks before it is erased
+                answer(out, true, "This tag isn't empty");
+                return;
+            }
+            if (op.equals("format")) {
+                session.format();
+            } else if (wanted.optString("kind").equals("creality")) {
+                session.writeCreality(wanted.getString("data"));
+            } else {
+                session.writeQidi(unhex(wanted.getString("data")));
+            }
+            out.put("done", true);
+            answer(out, true, op.equals("format") ? "Tag formatted" : "Tag written");
+        } catch (TagSession.TagError e) {
+            fail(out, e.getMessage());
+        } catch (Exception e) {
+            fail(out, "The tag moved or stopped answering. Hold it steady against the back of the phone and try again.");
+        } finally {
+            if (session != null) {
+                session.close();
+            }
+        }
+    }
+
+    private void waitFor(JSONObject wanted) {
+        pending = null;
+        reading = false;
+        jobAt = System.currentTimeMillis();
+        job = wanted;
+    }
+
+    private static boolean contains(JSONArray list, String uid) {
+        for (int i = 0; list != null && i < list.length(); i++) {
+            if (uid.equals(list.optString(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void fail(JSONObject out, String message) {
+        try {
+            out.put("error", message);
+        } catch (JSONException ignored) {
+        }
+        answer(out, false, message);
+    }
+
+    private void answer(final JSONObject out, boolean ok, String message) {
+        feedback(ok, message);
+        runOnUiThread(() -> web.evaluateJavascript("window.onRfid && window.onRfid(" + out + ")", null));
+    }
+
+    private static byte[] unhex(String hex) {
+        byte[] b = new byte[hex.length() / 2];
+        for (int i = 0; i < b.length; i++) {
+            b[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
+        }
+        return b;
+    }
+
+    // ---- the Tags page ------------------------------------------------------------------------
     private void write(Tag tag, byte[] data) {
         MifareClassic mfc = MifareClassic.get(tag);
         if (mfc == null) {
@@ -325,10 +436,8 @@ public class MainActivity extends Activity {
                 status("error", "NFC is off. Turn it on in the phone's settings.");
                 return;
             }
-            byte[] b = new byte[16];
-            for (int i = 0; i < 16; i++) {
-                b[i] = (byte) Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16);
-            }
+            byte[] b = unhex(hex);
+            job = null;
             reading = false;
             pendingAt = System.currentTimeMillis();
             pending = b;
@@ -343,6 +452,7 @@ public class MainActivity extends Activity {
                 return;
             }
             pending = null;
+            job = null;
             readingAt = System.currentTimeMillis();
             reading = true;
             status("waiting", "Hold the tag to the back of the phone.");
@@ -352,6 +462,37 @@ public class MainActivity extends Activity {
         public void cancel() {
             pending = null;
             reading = false;
+            job = null;
+            lastTag = null;
+        }
+
+        /** The RFID page's one call: see run(). Returns what is wrong, or "" when it waits for a tag. */
+        @JavascriptInterface
+        public String rfid(String json) {
+            if (nfc == null || !nfc.isEnabled()) {
+                return "NFC is off. Turn it on in the phone's settings.";
+            }
+            final JSONObject wanted;
+            try {
+                wanted = new JSONObject(json);
+            } catch (JSONException e) {
+                return "The page sent something the app doesn't understand.";
+            }
+            String op = wanted.optString("op"), data = wanted.optString("data");
+            boolean good = op.equals("read") || op.equals("format") || op.equals("write")
+                    && data.matches(wanted.optString("kind").equals("creality") ? "[ -~]{96}" : "[0-9A-Fa-f]{32}");
+            if (!good) {
+                return "The page sent something the app doesn't understand.";
+            }
+            final Tag tag = lastTag;
+            lastTag = null;
+            if (tag != null && hex(tag.getId()).equals(wanted.optString("confirmed"))) {
+                job = null;
+                new Thread(() -> run(tag, wanted, true)).start();    // still at the phone? Then no second tap is needed
+            } else {
+                waitFor(wanted);
+            }
+            return "";
         }
     }
 }

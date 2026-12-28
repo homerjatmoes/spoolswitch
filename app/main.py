@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,7 +14,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, labels, qidi_tags, spool_labels
+from . import __version__, creality_tags, labels, qidi_tags, spool_labels, stock
+from .colors import Colors
 from .config import Settings, load_settings
 from .slots import SlotMap, build_assignments, parse_scan
 from .spoolman import Spoolman, extra_value, summarize
@@ -56,6 +59,22 @@ class TagBytes(BaseModel):
     vendor: int
 
 
+class StockItem(BaseModel):
+    id: int
+    profiles: dict[str, str | None] = {}
+    settings: dict[str, int | bool | None] = {}
+
+
+class TagWritten(BaseModel):
+    uid: str
+    kind: str                      # qidi or creality
+    value: str                     # the three QIDI bytes as hex, or the Creality material code
+
+
+class TagUid(BaseModel):
+    uid: str
+
+
 class LinkReq(BaseModel):
     pairs: list[LinkPair] = []
     create: list[str] = []
@@ -88,16 +107,17 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         sync.tdfp.on_quota = lambda q: sync.db.set("quota", q)
         switcher = Switcher(settings, slotmap, sm, watcher, History(db_path), on_moves=sync.push_moves)
         temps = Temps(sm, sync, settings.data_dir)
+        colors = Colors(sm, sync, settings.data_dir)
         tags = qidi_tags.TagStore(settings.data_dir)
         logos = spool_labels.Logos(client, settings.data_dir / "logos")
-        state.update(temps=temps, tags=tags, logos=logos, client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
+        state.update(temps=temps, colors=colors, stock=stock.Stock(sm, settings.data_dir), tags=tags, logos=logos, client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
         tasks = []
         if settings.watcher_enabled:
             tasks += [asyncio.create_task(watcher.run()), asyncio.create_task(sync.run())]
         try:
             yield
         finally:
-            for t in tasks + ([temps.task] if temps.running else []):
+            for t in tasks + [x.task for x in (temps, colors) if x.running]:
                 t.cancel()
             if http is None:
                 await client.aclose()
@@ -228,10 +248,36 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                         "density": f.get("density"),
                         "diameter": f.get("diameter"),
                         "remaining_g": round(rem) if rem is not None else None,
+                        **state["stock"].for_slot(s, p.type),
                     })
                 slots.append(item)
-            printers.append({"name": p.name, "alias": p.alias, "host": p.host, "slots": slots})
+            printers.append({"name": p.name, "alias": p.alias, "host": p.host, "type": p.type, "slots": slots})
         return {"source": "spoolswitch", "version": 1, "printers": printers}
+
+    # ---- OrcaSlicer profiles ---------------------------------------------------------
+    @app.get("/orca")
+    async def orca_page():
+        return _page("orca.html")
+
+    @app.get("/api/orca/profiles")
+    async def api_orca_profiles():
+        """Every filament in use with the stock OrcaSlicer profile picked for it on each kind of printer."""
+        try:
+            rows = await state["stock"].rows()
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman unreachable: {exc}")
+        return {"filaments": rows,
+                "profiles": {k: [n for n in stock.catalog() if stock.available(n, k)] for k in stock.KINDS},
+                "fields": [{"key": k, "name": n, "type": t} for k, (n, t, _) in stock.SETTING_FIELDS.items()]}
+
+    @app.post("/api/orca/profiles")
+    async def api_orca_profiles_save(items: list[StockItem]):
+        try:
+            return await state["stock"].save([i.model_dump() for i in items])
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman: {error_text(exc)}")
 
     @app.post("/api/resolve")
     async def api_resolve(req: ScanReq):
@@ -552,6 +598,27 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"Spoolman: {error_text(exc)}")
 
+    # ---- Missing colors of multicolor filaments (from 3DFP) ----------------------------
+    @app.get("/api/colors")
+    async def api_colors():
+        try:
+            return await state["colors"].status()
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman unreachable: {exc}")
+
+    @app.post("/api/colors/look-up")
+    async def api_colors_look_up():
+        _need_sync()
+        await state["colors"].look_up()
+        return await api_colors()
+
+    @app.post("/api/colors/write")
+    async def api_colors_write():
+        try:
+            return await state["colors"].write()
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman: {error_text(exc)}")
+
     # ---- Spools without a price -----------------------------------------------------
     @app.get("/api/prices")
     async def api_prices():
@@ -651,6 +718,92 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"Spoolman: {error_text(exc)}")
         return {"written": value}
+
+    # ---- RFID tab (the Android app reads and writes the tag; this says what goes on it) ----
+    @app.get("/rfid")
+    async def rfid_page():
+        return _page("rfid.html")
+
+    def _uids(s: dict) -> list[str]:
+        return [u for u in (extra_value(s, creality_tags.UID_KEY) or "").upper().split(",") if u]
+
+    def _uid(text: str) -> str:
+        uid = text.strip().upper()
+        if not re.fullmatch(r"(?:[0-9A-F]{2}){4,10}", uid):
+            raise HTTPException(400, "not a tag number")
+        return uid
+
+    @app.get("/api/rfid")
+    async def api_rfid():
+        """Every active spool with what its box shows, and what a QIDI and a Creality tag for it should hold."""
+        table = state["tags"].table()
+        spools = await _spools()
+        links = _link_codes(spools)
+        rows = []
+        for s in spools:
+            t = state["sync"].db.cache_get(links[s["id"]]) if s["id"] in links else None
+            lb = _spool_label(s, links)
+            slot = state["slotmap"].resolve(s.get("location"))
+            kind = state["slotmap"].printer(slot[0]).type if slot else None
+            info = dict(lb["rows"])
+            rows.append({**summarize(s), "brand": lb["brand"], "type": lb["material"], "name": lb["name"],
+                         "nozzle": info.get("Nozzle", ""), "bed": info.get("Bed", ""), "printer": kind, "uids": _uids(s),
+                         "qidi_written": (extra_value(s, qidi_tags.EXTRA_KEY) or "").upper(),
+                         "creality_written": extra_value(s, creality_tags.EXTRA_KEY) or "",
+                         "qidi": qidi_tags.suggest(s, table, tdfp_color=(t or {}).get("color") or "") if table else None,
+                         "creality": creality_tags.suggest(s)})
+        rows.sort(key=lambda r: r["label"].lower())
+        return {"spools": rows, "creality_materials": creality_tags.MATERIALS,
+                "cfg": {"materials": table.materials, "colors": table.colors, "vendors": table.vendors} if table else None}
+
+    async def _set_uid(uid: str, spool_id: int | None, extra: dict[str, str] | None = None) -> None:
+        """A tag belongs to one spool: give it to spool_id (None: to no spool) and take it from any other."""
+        sm, spools = state["sm"], await _spools()
+        if spool_id is not None and not any(s["id"] == spool_id for s in spools):
+            raise HTTPException(404, f"spool {spool_id} not found (archived?)")
+        try:
+            await sm.ensure_text_field(creality_tags.UID_KEY, "Tag number")
+            for s in spools:
+                have = _uids(s)
+                if s["id"] == spool_id:
+                    fields = {creality_tags.UID_KEY: ",".join(dict.fromkeys([*have, uid])), **(extra or {})}
+                elif uid in have:
+                    left = [u for u in have if u != uid]
+                    fields = {creality_tags.UID_KEY: ",".join(left)}
+                    if not left:               # its only tag now holds something else, so it needs a new one
+                        fields.update({k: "" for k in (qidi_tags.EXTRA_KEY, creality_tags.EXTRA_KEY) if extra_value(s, k)})
+                else:
+                    continue
+                await sm.patch(s["id"], {"extra": {k: json.dumps(v) for k, v in fields.items()}})
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman: {error_text(exc)}")
+
+    @app.post("/api/rfid/{spool_id}/written")
+    async def api_rfid_written(spool_id: int, body: TagWritten):
+        uid = _uid(body.uid)
+        if body.kind == "qidi" and re.fullmatch(r"[0-9A-Fa-f]{6}", body.value):
+            key, name, value = qidi_tags.EXTRA_KEY, "QIDI tag", body.value.upper()
+        elif body.kind == "creality" and body.value in creality_tags.MATERIALS:
+            key, name, value = creality_tags.EXTRA_KEY, "Creality tag", body.value
+        else:
+            raise HTTPException(400, "not something a tag can hold")
+        try:
+            await state["sm"].ensure_text_field(key, name)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman: {error_text(exc)}")
+        await _set_uid(uid, spool_id, {key: value})
+        return {"written": value}
+
+    @app.post("/api/rfid/{spool_id}/tag")
+    async def api_rfid_tag(spool_id: int, body: TagUid):
+        """Remember that this tag, written earlier, is on this spool."""
+        await _set_uid(_uid(body.uid), spool_id)
+        return {"ok": True}
+
+    @app.post("/api/rfid/formatted")
+    async def api_rfid_formatted(body: TagUid):
+        await _set_uid(_uid(body.uid), None)
+        return {"ok": True}
 
     # ---- UI -----------------------------------------------------------------------
     @app.get("/favicon.ico")

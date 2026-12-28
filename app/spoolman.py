@@ -125,6 +125,16 @@ class Spoolman:
                                  json={"name": name, "field_type": "integer_range", "unit": unit, "order": order})
         r.raise_for_status()
 
+    async def ensure_filament_fields(self, fields: list[tuple[str, str, str, str | None]], order: int) -> None:
+        """Register filament extra fields (key, name, type, unit). Ones that already exist are left alone."""
+        lst = await self.http.get(f"{self.api}/field/filament")
+        lst.raise_for_status()
+        there = {f.get("key") for f in lst.json()}
+        for n, (key, name, ftype, unit) in enumerate(fields):
+            if key not in there:
+                body = {"name": name, "field_type": ftype, "order": order + n, **({"unit": unit} if unit else {})}
+                (await self.http.post(f"{self.api}/field/filament/{key}", json=body)).raise_for_status()
+
 
 # ---- creating spools (used by 3DFP sync) ---------------------------------------------
 DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PC": 1.20,
@@ -169,6 +179,11 @@ def parse_colors(value: str | list | None) -> list[str]:
 
 
 _BLENDS = re.compile(r"rainbow|gradient|transition|colou?r[- ]?(change|changing|shift)", re.I)
+def blend_direction(name: str) -> str:
+    """Spoolman's word for how several colors lie, told from the name: one after another, or side by side."""
+    return "longitudinal" if _BLENDS.search(name) else "coaxial"
+
+
 NAME_MAX = 64  # Spoolman's limit for names and materials
 
 
@@ -208,7 +223,7 @@ async def find_or_create_filament(sm: "Spoolman", vendor_id: int, name: str, mat
         body["color_hex"] = hexv
     elif colors:
         body["multi_color_hexes"] = ",".join(colors)
-        body["multi_color_direction"] = "longitudinal" if _BLENDS.search(name) else "coaxial"
+        body["multi_color_direction"] = blend_direction(name)
     r = await sm.http.post(f"{sm.api}/filament", json=body)
     r.raise_for_status()
     return r.json()["id"]
