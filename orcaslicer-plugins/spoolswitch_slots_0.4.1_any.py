@@ -6,7 +6,7 @@
 # name = "SpoolSwitch Slots"
 # description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
 # author = "homerjatmoes"
-# version = "0.4.0"
+# version = "0.4.1"
 # ///
 """SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
 
@@ -223,7 +223,7 @@ def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
         if old.name not in keep:
             old.unlink()
     with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.0"}, handle, indent=2)
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.1"}, handle, indent=2)
     return target
 
 
