@@ -125,7 +125,7 @@ How it treats a tag:
 - A tag with any other key can't be read or formatted, and is left alone. The older Tags page still writes block 4 only.
 - The phone's NFC chip must support MIFARE Classic (MIFARE Classic Tool working on it means it does). The camera works in the app too.
 - **Get it:** GitHub builds it (`.github/workflows/android.yml`) on every push that touches `android/`, and publishes the APK from `main` as the
-  `android-latest` release. Open the repo's Releases page on the phone and download `SpoolSwitch-Tag-Writer.apk`. Each build is signed with
+  `android-latest` release. Open the repo's Releases page on the phone and download `SpoolSwitch-Tag-Writer_<version>.apk`. Each build is signed with
   a new debug key, so **uninstall the old version first**, then enter your SpoolSwitch address again. Update SpoolSwitch itself before the app.
 
 ## 3DFP sync
