@@ -2,7 +2,8 @@ import importlib.util
 import json
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("spoolswitch_slots", Path(__file__).parent.parent / "orcaslicer-plugins" / "spoolswitch_slots.py")
+[FILE] = (Path(__file__).parent.parent / "orcaslicer-plugins").glob("spoolswitch_slots_*_any.py")      # one version at a time
+spec = importlib.util.spec_from_file_location("spoolswitch_slots", FILE)
 sp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sp)
 
@@ -114,3 +115,9 @@ def test_settings_from_spoolswitch_win():
     assert p["nozzle_temperature"] == ["245"] and p["chamber_temperature"] == ["0"] and p["eng_plate_temp"] == ["90"]
     assert "post_process" not in p and "hot_plate_temp" not in p
     assert "nozzle_temperature" not in sp.build_preset({"spool_id": 1, "settings": {}}, "PolyLite ABS @System")
+
+
+def test_file_name_has_the_version():
+    version = FILE.name.removeprefix("spoolswitch_slots_").removesuffix("_any.py")
+    text = FILE.read_text(encoding="utf-8")
+    assert f'# version = "{version}"' in text and f'"version": "{version}"' in text

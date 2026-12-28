@@ -206,7 +206,7 @@ catches up after the reset.
 
 ## OrcaSlicer plugin: load your printer's slots
 
-`orcaslicer-plugins/spoolswitch_slots.py` is a single-file OrcaSlicer 2.5+ plugin. In OrcaSlicer: Plugins > Install local plugin, pick the file, tick Activate. After installing, open File > Plugins, select SpoolSwitch Slots and set `spoolswitch_url` in its Config tab (plus `printer_map` only if two printers share a preset name, and `auto_run`). The setting is stored per computer.
+`orcaslicer-plugins/spoolswitch_slots_<version>_any.py` is a single-file OrcaSlicer 2.5+ plugin, named for uploading to Orca Cloud. To install it without the cloud, first rename the file to `spoolswitch_slots.py` (OrcaSlicer can't load a plugin file with extra dots in its name, and the same name each time replaces the old version), then use Plugins > Install local plugin, pick the file and tick Activate. After installing, open File > Plugins, select SpoolSwitch Slots and set `spoolswitch_url` in its Config tab (plus `printer_map` only if two printers share a preset name, and `auto_run`). The setting is stored per computer.
 
 Run **Plugins > Run > SpoolSwitch Slots: Load printer slots**. It reads `GET /api/orca/slots` (what Spoolman Locations say is in each slot), writes one filament preset per loaded spool (`<Brand> <Name> (SS<id>)`, built on a stock OrcaSlicer profile, with the color, vendor and any settings of your own from Spoolman) into a local bundle `spoolswitch_slots`, reloads it, and assigns the presets to the plate's filament slots for the selected printer. The printer is matched by its Moonraker address, then by name.
 
