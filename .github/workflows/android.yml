@@ -25,19 +25,23 @@ jobs:
           gradle-version: '8.9'
       - name: Build
         working-directory: android
-        run: gradle --no-daemon assembleDebug
+        run: |
+          gradle --no-daemon assembleDebug
+          version=$(sed -n "s/.*versionName '\([0-9.]*\)'.*/\1/p" app/build.gradle)
+          test -n "$version"
+          cp app/build/outputs/apk/debug/app-debug.apk "../SpoolSwitch-Tag-Writer_$version.apk"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
           name: SpoolSwitch-Tag-Writer
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: SpoolSwitch-Tag-Writer_*.apk
       - name: Publish release
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk SpoolSwitch-Tag-Writer.apk
           gh release delete android-latest --cleanup-tag --yes || true
-          gh release create android-latest SpoolSwitch-Tag-Writer.apk \
-            --title "SpoolSwitch Tag Writer (latest build)" \
-            --notes "Debug build of android/ at ${GITHUB_SHA::7}. Download on the phone and install (allow installs from your browser)." \
+          gh release create android-latest "SpoolSwitch-Tag-Writer_$VERSION.apk" \
+            --title "SpoolSwitch Tag Writer $VERSION (latest build)" \
+            --notes "Version $VERSION, a debug build of android/ at ${GITHUB_SHA::7}. Download on the phone and install (allow installs from your browser)." \
             --prerelease --target "$GITHUB_SHA"

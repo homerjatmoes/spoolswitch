@@ -143,6 +143,11 @@ public class MainActivity extends Activity {
         menu.add(0, 2, 1, "RFID page");
         menu.add(0, 3, 2, "Slots page");
         menu.add(0, 4, 3, "Tags page (all spools)");
+        try {
+            menu.add(0, 5, 4, "App version " + getPackageManager().getPackageInfo(getPackageName(), 0).versionName).setEnabled(false);
+        } catch (PackageManager.NameNotFoundException e) {
+            // always there: it's this app
+        }
         return true;
     }
 
