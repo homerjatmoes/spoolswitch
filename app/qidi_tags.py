@@ -2,7 +2,7 @@
 
 A QIDI Box tag is a MIFARE Classic 1K and only block 4 (sector 1, block 0) counts. It comes in two formats, told apart by
 byte 2. The exact one has byte 0 the letter and byte 1 the number of a filament ID (QFG00: 47 00), byte 2 10 + the number of
-colors, then each color as RGB. It was seen working on a Plus 5 on 2026-12-28.
+colors, then each color as RGB. It was seen working on a Plus 5 and a Q2 on 2026-12-28.
 
 The old one, which QIDI's own spools have: byte 0 is the material number, byte 1 the color number (one of 24),
 byte 2 the maker, the rest zero. The printer (Q2, Plus 5) looks the first two up in tables built

@@ -100,7 +100,7 @@ for one PDF with a label per page, or a ZIP of `.aml` files.
 The **Tags** tab works out what a QIDI Box RFID tag should hold for each spool, so the box can load and dry it as the right
 kind of filament and show its color. A QIDI tag is a MIFARE Classic 1K; only block 4 (sector 1, block 0) counts. There are two formats:
 
-- **Exact color** (the default): filament ID, `11`, then the color as RGB. `47 00 11 66 70 4E 00...` is `G` `00` (PETG Basic) in #66704E. Seen working on a Plus 5 (2026-12-28).
+- **Exact color** (the default): filament ID, `11`, then the color as RGB. `47 00 11 66 70 4E 00...` is `G` `00` (PETG Basic) in #66704E. Seen working on a Plus 5 and a Q2 (2026-12-28).
 - **Closest of 24**, the format on QIDI's own spools: material number, color number, maker (`02 07 00 00...` is material 2, color 7, Generic).
 
 The firmware turns an old material number into the same filament ID, so the slot name, temperatures and drying are the same in both. The switch is on the Tags and
