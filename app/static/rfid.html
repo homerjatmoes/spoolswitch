@@ -109,7 +109,7 @@ function box(s) {
   const p = paint(s), tags = [s.qidi_written && 'QIDI', s.creality_written && 'Creality'].filter(Boolean).join(' and ');
   const rows = [['Color', s.colors.map(c => c.slice(0, 7)).join(', ') || 'none in Spoolman'], ['Left', s.remaining == null ? '?' : s.remaining + ' g'],
     ['Location', s.location || 'none'], ['Nozzle / bed', [s.nozzle, s.bed].filter(Boolean).join(' / ') || 'not filled in'],
-    ['Tag written', tags || 'not yet']];
+    ['Tag written', (tags || 'not yet') + ({unreadable: ', the printer can\'t read the QIDI one: write it again', other: ', the QIDI one has another material or color'}[s.qidi_state] || '')]];
   return `<div class="box${p.cls}" style="background:${p.bg};color:${p.fg}"><span>#${s.id}</span><h2>${esc(s.name)}</h2>
     <span class="sub">${esc(s.brand)} · ${esc(s.type)}</span><dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl></div>`;
 }
@@ -131,9 +131,8 @@ function tag(s) {
 }
 function what(s) {
   if (kind === 'qidi') {
-    if (!cfg) return '<span class="note">Upload the printer\'s filament list on the Tags page first (in the app: menu, Tags page).</span>';
     const t = s.qidi, notes = t.notes.filter(n => !(several(s) && /color/.test(n))).map(n => `<div class="note">${esc(n)}</div>`).join('');
-    return (t.hex ? `The printer will show <b>${esc(cfg.materials[t.material])}</b>, color #${esc(cfg.colors[qidiColor(s)])}, ${esc(cfg.vendors[t.vendor] ?? '?')}` : '') + notes;
+    return (t.hex ? `The printer will show <b>QIDI ${esc(cfg.materials[t.material])}</b>, color #${esc(cfg.colors[qidiColor(s)])}` : '') + notes;
   }
   const c = s.creality;
   return `The printer will show Creality, color #${esc(color(s) || '?')}, and this material:
@@ -204,7 +203,7 @@ function describe(r) {
     let hits = spools.filter(s => s.qidi_written === key && !Object.keys(s.tags).length);
     if (!hits.length) hits = spools.filter(s => s.qidi_written === key);
     if (!hits.length) hits = spools.filter(s => s.qidi && s.qidi.hex && s.qidi.hex.startsWith(key));
-    return {name: 'QIDI tag', holds: cfg ? `${cfg.materials[m] || 'material ' + m}, color #${cfg.colors[c] || '?'}, ${cfg.vendors[v] ?? 'vendor ' + v}` : key, hits};
+    return {name: 'QIDI tag', holds: `${cfg.materials[m] || 'material ' + m}, color #${cfg.colors[c] || '?'}` + (cfg.materials[m] && cfg.colors[c] && v < 16 ? '' : " (the printer can't read this tag)"), hits};
   }
   if (r.kind === 'creality') {
     const mat = r.text.slice(12, 17), color = r.text.slice(18, 24).toUpperCase();

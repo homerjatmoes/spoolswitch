@@ -1,94 +1,47 @@
 """QIDI Box RFID tags: which three bytes a spool's tag should hold, as a hex line or an MIFARE Classic Tool dump.
 
 A QIDI Box tag is a MIFARE Classic 1K. Block 4 (sector 1, block 0) holds 16 bytes: byte 0 is the material number,
-byte 1 the color number, byte 2 the vendor number, the rest zero. The numbers are positions in the printer's
-officiall_filas_list.cfg ([filaN], [colordict], [vendor_list]), which the user uploads here so the tags always match
-the file on the printers. Writing the tag itself is done by an app on the phone (MIFARE Classic Tool); Chrome's Web NFC
-can't talk to MIFARE Classic.
+byte 1 the color number, byte 2 the maker, the rest zero. The printer (Q2, Plus 5) looks the first two up in tables built
+into its firmware, not in its officiall_filas_list.cfg, and calls every tagged spool QIDI. So only the numbers below
+work: a material above 50 is refused, and one the firmware has no entry for is taken for PLA. The material also decides
+how the box dries a filament. Writing the tag itself is done by an app on the phone; Chrome's Web NFC can't talk to MIFARE Classic.
 """
 from __future__ import annotations
 
-import configparser
 import math
 import re
-from dataclasses import dataclass, field
-from pathlib import Path
 
 from . import spool_labels
 from .spoolman import extra_value, spool_colors
 
-CFG_NAME = "officiall_filas_list.cfg"
 COLOR_KEY = "tag_color"                     # Spoolman spool extra field: which color of a multicolor spool goes on its tag
 EXTRA_KEY = "qidi_tag"                      # Spoolman spool extra field: the three bytes written, as hex
-STOCK_MAX_MATERIAL = 50                     # QIDI's tag spec: material codes 1-50
 COLOR_FAR = 20.0                            # delta E above which the palette color is a poor stand-in
 GRAY = 12.0                                 # chroma below which a color counts as black, white or gray
 TRAILER = "FFFFFFFFFFFFFF078069FFFFFFFFFFFF"   # factory sector trailer: both keys FF.., standard access bits
 
 
-# ---- the printer's list ----------------------------------------------------------------
-@dataclass
-class Table:
-    materials: dict[int, str] = field(default_factory=dict)       # number -> name (blank slots left out)
-    colors: dict[int, str] = field(default_factory=dict)          # number -> RRGGBB
-    vendors: dict[int, str] = field(default_factory=dict)         # number -> name
-
-    def material_by_name(self, name: str) -> int | None:
-        want = name.strip().casefold()
-        return next((n for n, m in self.materials.items() if m.casefold() == want), None)
-
-
-def parse_cfg(text: str) -> Table:
-    """Read officiall_filas_list.cfg. Raises ValueError if it isn't one."""
-    cp = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
-    cp.optionxform = str
-    try:
-        cp.read_string(text)
-    except configparser.Error as exc:
-        raise ValueError(f"not a QIDI filament list: {exc}") from exc
-    t = Table()
-    for sec in cp.sections():
-        m = re.fullmatch(r"fila(\d+)", sec)
-        if m:
-            name = (cp[sec].get("filament") or "").strip()
-            if name:
-                t.materials[int(m.group(1))] = name
-    for key, value in (cp["colordict"].items() if cp.has_section("colordict") else []):
-        h = value.strip().lstrip("#")
-        if key.strip().isdigit() and re.fullmatch(r"[0-9A-Fa-f]{6}", h):
-            t.colors[int(key)] = h.upper()
-    for key, value in (cp["vendor_list"].items() if cp.has_section("vendor_list") else []):
-        if key.strip().isdigit() and value.strip():
-            t.vendors[int(key)] = value.strip()
-    if not (t.materials and t.colors and t.vendors):
-        raise ValueError("no [filaN], [colordict] or [vendor_list] sections found: is this officiall_filas_list.cfg?")
-    return t
+# ---- the printer's own tables ------------------------------------------------------------
+# Read from the Q2 and Plus 5 firmware by github.com/thelegendtubaguy/Valve-Oil (material-metadata.md). Left out because the
+# printer takes them for PLA: 10 PLA support, 23 PC, 35 TPEE, 47 PVA, 48 TPU-Aero 64D.
+MATERIALS = {
+    1: "PLA Rapido", 2: "PLA Matte", 3: "PLA Metal", 4: "PLA Silk", 5: "PLA-CF", 6: "PLA-Wood", 7: "PLA Basic", 8: "PLA Matte Basic",
+    11: "ABS Rapido", 12: "ABS-GF", 13: "ABS-Metal", 14: "ABS-Odorless", 15: "TPU-GF", 18: "ASA", 19: "ASA-Aero", 20: "ASA-CF",
+    24: "UltraPA", 25: "PA6-CF", 26: "UltraPA-CF25", 27: "PA12-CF", 30: "PAHT-CF", 31: "PAHT-GF", 32: "Support For PAHT",
+    33: "Support For PET/PA", 34: "PC/ABS-FR", 36: "PEBA", 37: "PET-CF", 38: "PET-GF", 39: "PETG Basic", 40: "PETG-Tough",
+    41: "PETG Rapido", 42: "PETG-CF", 43: "PETG-GF", 44: "PPS-CF", 45: "PETG Translucent", 46: "PPS-GF", 49: "TPU-Aero", 50: "TPU 95A-HF"}
+COLORS = {
+    1: "FAFAFA", 2: "060606", 3: "D9E3ED", 4: "5CF30F", 5: "63E492", 6: "2850FF", 7: "FE98FE", 8: "DFD628",
+    9: "228332", 10: "99DEFF", 11: "1714B0", 12: "CEC0FE", 13: "CADE4B", 14: "1353AB", 15: "5EA9FD", 16: "A878FF",
+    17: "FE717A", 18: "FF362D", 19: "E2DFCD", 20: "898F9B", 21: "6E3812", 22: "CAC59F", 23: "F28636", 24: "B87F2B"}
+VENDORS = {0: "Generic", 1: "QIDI"}
+NUMBER = {name: n for n, name in MATERIALS.items()}
 
 
-class TagStore:
-    """The uploaded cfg, kept in <data>/qidi/ and re-read when the file changes."""
-
-    def __init__(self, data_dir: Path) -> None:
-        self.path = data_dir / "qidi" / CFG_NAME
-        self._cache: tuple[float, Table] | None = None
-
-    def save(self, text: str) -> Table:
-        table = parse_cfg(text)                        # refuse junk before it replaces a good file
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(text, encoding="utf-8")
-        self._cache = (self.path.stat().st_mtime, table)
-        return table
-
-    def table(self) -> Table | None:
-        if not self.path.exists():
-            return None
-        mtime = self.path.stat().st_mtime
-        if self._cache is None or self._cache[0] != mtime:
-            try:
-                self._cache = (mtime, parse_cfg(self.path.read_text(encoding="utf-8", errors="replace")))
-            except ValueError:
-                return None
-        return self._cache[1]
+def readable(written: str) -> bool:
+    """Whether the printer understands three bytes. A maker of 16 and up means another tag layout to it."""
+    m, c, v = bytes.fromhex(written)
+    return m in MATERIALS and c in COLORS and v < 16
 
 
 # ---- color: nearest of the printer's palette ---------------------------------------------
@@ -136,13 +89,13 @@ def delta_e(a: str, b: str) -> float:
     return math.sqrt((dl / sl) ** 2 + (dc / sc) ** 2 + (dhh / sh) ** 2 + rt * (dc / sc) * (dhh / sh))
 
 
-def nearest_color(rgb: str, palette: dict[int, str]) -> tuple[int, float]:
+def nearest_color(rgb: str, palette: dict[int, str] = COLORS) -> tuple[int, float]:
     """(color number, delta E) of the palette color closest to rgb."""
     best = min(palette, key=lambda n: delta_e(rgb, palette[n]))
     return best, delta_e(rgb, palette[best])
 
 
-def tag_color(spool: dict, palette: dict[int, str] | None = None) -> str:
+def tag_color(spool: dict) -> str:
     """The one color (RRGGBB) a spool's tag gets, "" if it has none. Of several: the one chosen before, else the one
     already on its QIDI tag, else the first that isn't black, white or gray, as those are the least telling."""
     colors = [c.lstrip("#")[:6] for c in spool_colors(spool)]
@@ -152,88 +105,56 @@ def tag_color(spool: dict, palette: dict[int, str] | None = None) -> str:
     if chosen in colors:
         return chosen
     written = extra_value(spool, EXTRA_KEY) or ""
-    if palette and re.fullmatch(r"[0-9A-Fa-f]{6}", written):
-        on_tag = next((c for c in colors if nearest_color(c, palette)[0] == int(written[2:4], 16)), None)
+    if re.fullmatch(r"[0-9A-Fa-f]{6}", written):
+        on_tag = next((c for c in colors if nearest_color(c)[0] == int(written[2:4], 16)), None)
         if on_tag:
             return on_tag
     return next((c for c in colors if math.hypot(*_lab(c)[1:]) > GRAY), colors[0])
 
 
-# ---- material: Spoolman's material + name -> a name in the printer's list ----------------
-# First match wins. Each rule: (base material pattern, words in the spool's text, cfg names to try in order).
-_RULES: list[tuple[str, str, list[str]]] = [
-    (r"^PLA", r"\bcf\b|carbon", ["PLA-CF"]),
-    (r"^PLA", r"wood", ["PLA-Wood"]),
-    (r"^PLA", r"matte", ["PLA Matte", "PLA Matte Basic"]),
-    (r"^PLA", r"silk", ["PLA Silk"]),
-    (r"^PLA", r"metal", ["PLA Metal"]),
-    (r"^PLA", r"galaxy", ["PLA Galaxy"]),
-    (r"^PLA", r"sparkle|glitter|twinkl", ["PLA Sparkle"]),
-    (r"^PLA", r"rapido|high.?speed|hyper|\bhs\b", ["PLA Rapido"]),
-    (r"^PLA\+|^PLA.*\bplus\b|^PLA.*pro\b", r"", ["PLA+"]),
-    (r"^PLA", r"\+", ["PLA+"]),
-    (r"^PLA", r"", ["PLA Basic"]),
-    (r"^PET-?G", r"\bcf\b|carbon", ["PETG-CF"]),
-    (r"^PET-?G", r"\bgf\b|glass", ["PETG-GF"]),
-    (r"^PET-?G", r"tough", ["PETG-Tough"]),
-    (r"^PET-?G", r"rapido|high.?speed|hyper|\bhs\b", ["PETG Rapido"]),
-    (r"^PET-?G", r"translucent|transparent|clear", ["PETG Translucent"]),
-    (r"^PET-?G", r"", ["PETG Basic"]),
-    (r"^PCTG", r"", ["PCTG", "PETG Basic"]),
-    (r"^ABS\+", r"", ["ABS+", "ABS"]),
-    (r"^ABS", r"\+", ["ABS+", "ABS"]),
-    (r"^ABS", r"\bgf\b|glass", ["ABS-GF"]),
-    (r"^ABS", r"metal", ["ABS-Metal"]),
-    (r"^ABS", r"rapido|high.?speed|hyper|\bhs\b", ["ABS Rapido"]),
-    (r"^ABS", r"", ["ABS"]),
-    (r"^ASA", r"\bcf\b|carbon", ["ASA-CF"]),
-    (r"^ASA", r"aero", ["ASA-Aero"]),
-    (r"^ASA", r"", ["ASA"]),
-    (r"^TPU", r"aero", ["TPU-Aero"]),
-    (r"^TPU", r"95a|\bhf\b|high.?flow", ["TPU 95A-HF", "TPU"]),
-    (r"^TPU", r"", ["TPU"]),
-    (r"^PVA", r"", ["PVA"]),
-    (r"^PC$", r"", ["PC"]),
-    (r"^PA|NYLON", r"\bcf\b|carbon", ["PA6-CF", "PA12-CF"]),
-    (r"^PA|NYLON", r"", ["PA", "UltraPA"]),
+# ---- material: Spoolman's material + name -> the closest one the printer knows -------------
+# First match wins. Each rule: (base material pattern, words in the spool's text, name in MATERIALS, what to warn about).
+_RULES: list[tuple[str, str, str, str]] = [
+    (r"^PLA", r"\bcf\b|carbon(?! ?black)", "PLA-CF", ""),
+    (r"^PLA", r"\bwood", "PLA-Wood", ""),
+    (r"^PLA", r"matte", "PLA Matte", ""),
+    (r"^PLA", r"silk", "PLA Silk", ""),
+    (r"^PLA", r"\bmetal", "PLA Metal", ""),
+    (r"^PLA", r"galaxy|sparkle|glitter|twinkl", "PLA Basic", ""),
+    (r"^PLA", r"rapido|high.?speed|hyper|\bhs\b", "PLA Rapido", ""),
+    (r"^PLA", r"", "PLA Basic", ""),
+    (r"^PET-?G", r"\bcf\b|carbon(?! ?black)", "PETG-CF", ""),
+    (r"^PET-?G", r"\bgf\b|glass", "PETG-GF", ""),
+    (r"^PET-?G", r"tough", "PETG-Tough", ""),
+    (r"^PET-?G", r"rapido|high.?speed|hyper|\bhs\b", "PETG Rapido", ""),
+    (r"^PET-?G", r"translucent|transparent|clear", "PETG Translucent", ""),
+    (r"^PET-?G", r"", "PETG Basic", ""),
+    (r"^PCTG", r"", "PETG Basic", "the printer has no PCTG: it treats this spool as PETG"),
+    (r"^PET", r"\bcf\b|carbon(?! ?black)", "PET-CF", ""),
+    (r"^PET", r"\bgf\b|glass", "PET-GF", ""),
+    (r"^ABS", r"\bgf\b|glass", "ABS-GF", ""),
+    (r"^ABS", r"\bmetal", "ABS-Metal", ""),
+    (r"^ABS", r"", "ABS Rapido", ""),
+    (r"^ASA", r"\bcf\b|carbon(?! ?black)", "ASA-CF", ""),
+    (r"^ASA", r"aero", "ASA-Aero", ""),
+    (r"^ASA", r"", "ASA", ""),
+    (r"^TPU", r"aero", "TPU-Aero", ""),
+    (r"^TPU", r"\bgf\b|glass", "TPU-GF", ""),
+    (r"^TPU", r"", "TPU 95A-HF", ""),
+    (r"^PA|NYLON", r"\bcf\b|carbon(?! ?black)", "PA6-CF", ""),
+    (r"^PA|NYLON", r"\bgf\b|glass", "PAHT-GF", "closest is PAHT-GF, which may run hotter than this nylon: check the temperature on the printer"),
+    (r"^PA|NYLON", r"", "UltraPA", "closest is UltraPA, which runs at 250 to 300 °C: check the temperature on the printer"),
 ]
 
 
-def pick_material(material: str, text: str, table: Table) -> tuple[int | None, str]:
-    """(material number, why) for a Spoolman material ("PLA") and the words around it (type + color name)."""
+def pick_material(material: str, text: str) -> tuple[int | None, str, str]:
+    """(material number, why, warning) for a Spoolman material ("PLA") and the words around it (type + color name)."""
     base = (material or "").strip().upper().replace(" ", "")
     hay = f"{material} {text}".lower()
-    for pat, words, names in _RULES:
+    for pat, words, name, warning in _RULES:
         if re.search(pat, base) and re.search(words, hay):
-            for name in names:
-                n = table.material_by_name(name)
-                if n is not None:
-                    return n, f"{material or '?'} → {name}"
-    return None, f"no entry in the list for {material or 'this material'}"
-
-
-# ---- vendor ------------------------------------------------------------------------------
-_VENDOR_ALIASES = {"qiditech": "qidi", "bambu": "bambulab", "siraya": "sirayatech", "marswork": "marswork",
-                   "marsworks": "marswork", "amazonbasic": "amazonbasics"}
-
-
-def _norm(name: str) -> str:
-    n = re.sub(r"[^a-z0-9]", "", name.lower())
-    return _VENDOR_ALIASES.get(n, n)
-
-
-def pick_vendor(name: str, table: Table) -> int | None:
-    want = _norm(name or "")
-    if not want:
-        return None
-    norm = {n: _norm(v) for n, v in table.vendors.items()}
-    for n, v in norm.items():
-        if v == want:
-            return n
-    for n, v in norm.items():                      # "Polymaker Inc" vs "Polymaker"
-        if len(v) >= 4 and len(want) >= 4 and (v in want or want in v):
-            return n
-    return None
+            return NUMBER[name], f"{material or '?'} → {name}", warning
+    return None, f"the printer knows no tag for {material or 'this material'}: set the slot on its screen", ""
 
 
 # ---- one spool's tag ----------------------------------------------------------------------
@@ -257,23 +178,21 @@ def mct_dump(material: int, color: int, vendor: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-def suggest(spool: dict, table: Table, links: dict[int, str] | None = None, tdfp_color: str = "") -> dict:
+def suggest(spool: dict, tdfp_color: str = "") -> dict:
     """What a spool's tag should hold, and why, or what is missing."""
     f = spool.get("filament") or {}
     lb = spool_labels.from_spool(spool, tdfp_color)
     notes: list[str] = []
 
-    mat, why = pick_material(f.get("material") or "", f"{lb['material']} {f.get('name') or ''}", table)
-    if mat is None:
-        notes.append(why)
-    elif mat > STOCK_MAX_MATERIAL:
-        notes.append(f"material {mat} is past QIDI's 1-{STOCK_MAX_MATERIAL}; the printer may reject it")
+    mat, why, warning = pick_material(f.get("material") or "", f"{lb['material']} {f.get('name') or ''}")
+    if mat is None or warning:
+        notes.append(warning or why)
 
     colors = spool_colors(spool)
     col, de, rgb = None, None, ""
     if colors:
-        rgb = tag_color(spool, table.colors)
-        col, de = nearest_color(rgb, table.colors)
+        rgb = tag_color(spool)
+        col, de = nearest_color(rgb)
         if len(colors) > 1:
             notes.append(f"several colors: #{rgb} is used")
         if de > COLOR_FAR:
@@ -282,14 +201,20 @@ def suggest(spool: dict, table: Table, links: dict[int, str] | None = None, tdfp
         notes.append("no color in Spoolman")
 
     brand = (f.get("vendor") or {}).get("name") or ""
-    ven = pick_vendor(brand, table)
-    if ven is None:
-        notes.append(f"no vendor number for “{brand or 'no vendor'}”: add it to the list, or Generic is used")
-        ven = 0 if 0 in table.vendors else None
+    ven = 1 if brand.lower().startswith("qidi") else 0          # the printer calls both QIDI
 
     best = None
-    if None not in (mat, col, ven):
+    if None not in (mat, col):
         best = tag_hex(mat, col, ven)
     return {"material": mat, "material_why": why, "color": col, "color_rgb": rgb,
-            "choices": {c: nearest_color(c, table.colors)[0] for c in dict.fromkeys(x.lstrip("#")[:6] for x in colors)}, "delta_e": None if de is None else round(de, 1),
+            "choices": {c: nearest_color(c)[0] for c in dict.fromkeys(x.lstrip("#")[:6] for x in colors)}, "delta_e": None if de is None else round(de, 1),
             "vendor": ven, "brand": brand, "hex": best, "notes": notes}
+
+
+def state(written: str, tag: dict) -> str:
+    """How a tag that was written compares: "" nothing written, "unreadable" to the printer, "other" material or color, "ok"."""
+    if not re.fullmatch(r"[0-9A-Fa-f]{6}", written or ""):
+        return ""
+    if not readable(written):
+        return "unreadable"
+    return "ok" if tag["hex"] and tag["hex"][:4] == written[:4].upper() else "other"

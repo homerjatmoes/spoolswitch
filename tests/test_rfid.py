@@ -6,7 +6,6 @@ import pytest
 
 from app import creality_tags as ct
 from tests.conftest import mk_spool
-from tests.test_qidi_tags import CFG
 
 
 def test_creality_text():
@@ -25,7 +24,6 @@ def test_creality_material(material, name, want):
 
 
 def test_a_tag_belongs_to_one_spool(client, world):
-    client.post("/api/tags/cfg", content=CFG)
     extra = lambda i: {k: json.loads(v) for k, v in world.spools[i]["extra"].items()}
     r = {s["id"]: s for s in client.get("/api/rfid").json()["spools"]}
     assert r[1]["printer"] == "qidi" and r[4]["printer"] == "creality" and r[3]["printer"] is None and 6 not in r
@@ -60,7 +58,6 @@ def test_a_tag_belongs_to_one_spool(client, world):
 
 def test_one_color_of_several(client, world):
     from app.qidi_tags import tag_color
-    client.post("/api/tags/cfg", content=CFG)
     s = world.spools[1]
     s["filament"].update(color_hex=None, multi_color_hexes="000000,2850FF,FE98FE")
     row = lambda: next(r for r in client.get("/api/rfid").json()["spools"] if r["id"] == 1)

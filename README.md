@@ -97,22 +97,22 @@ for one PDF with a label per page, or a ZIP of `.aml` files.
 
 ## QIDI Box tags
 
-The **Tags** tab works out what a QIDI Box RFID tag should hold for each spool, so the box and Orca can show the right
-material, color and vendor. A QIDI tag is a MIFARE Classic 1K; block 4 (sector 1, block 0) holds three bytes:
-material number, color number, vendor number, then zeros (`02 07 02 00...` is material 2, color 7, vendor 2).
-The numbers are positions in the printer's `officiall_filas_list.cfg` (`[filaN]`, `[colordict]`, `[vendor_list]`).
+The **Tags** tab works out what a QIDI Box RFID tag should hold for each spool, so the box can load and dry it as the right
+kind of filament and show a close color. A QIDI tag is a MIFARE Classic 1K; block 4 (sector 1, block 0) holds three bytes:
+material number, color number, maker, then zeros (`02 07 00 00...` is material 2, color 7, Generic).
 
-1. Upload your `officiall_filas_list.cfg` once on the tab (kept in `<data>/qidi/`). Use the same file that is on the printers; upload it again if you change it.
-2. Each spool shows the suggested material (from Spoolman's material and name: "PLA" + "Matte ..." is `PLA Matte`), the
-   nearest of the palette's colors (CIEDE2000; a warning above 20 means it is a poor stand-in), and the vendor (by
-   Spoolman's vendor name). **Change** opens pickers for all three.
-3. **Copy hex** and paste it in MIFARE Classic Tool (Write Block, block 4 of sector 1), or download a **.mct** dump
-   (a blank tag with block 4 set and factory trailers; import it in MCT and write it. Tested: a tag written this way read back correctly on a BoxRFID reader. Use it only on tags that still have the factory keys, and leave block 0 alone).
-4. **Mark written** stores the bytes in the spool's Spoolman extra field `qidi_tag`. Spools whose bytes changed since show up under **Check**.
+The Q2 and Plus 5 look these numbers up in tables built into their firmware, not in `officiall_filas_list.cfg`, so entries added to that file
+don't work on tags. The tables are in `app/qidi_tags.py`. Each spool gets the closest material in them: ABS is written as ABS Rapido, PLA+ as PLA Basic,
+PCTG as PETG Basic, nylon as UltraPA. PC and PVA have no working number, so no tag is offered. The printer calls every tagged spool QIDI.
 
-Chrome's Web NFC can't read or write MIFARE Classic, so the tag itself is written from an Android app. QIDI's tag
-spec lists materials 1-50; materials past that (anything you added to the list) are flagged because the printer may reject them.
-The stock firmware also shows every vendor as QIDI unless its `box_rfid` module is patched.
+1. Each spool shows the closest material and the nearest of the 24 colors (CIEDE2000; a warning above 20 means it is a poor stand-in).
+   **Change** opens pickers.
+2. **Copy hex** and paste it in MIFARE Classic Tool (Write Block, block 4 of sector 1), or download a **.mct** dump
+   (a blank tag with block 4 set and factory trailers; import it in MCT and write it. Use it only on tags that still have the factory keys, and leave block 0 alone).
+3. **Mark written** stores the bytes in the spool's Spoolman extra field `qidi_tag`. **Rewrite** lists the spools whose tag the printer can't read
+   or that hold another material or color.
+
+Chrome's Web NFC can't read or write MIFARE Classic, so the tag itself is written from an Android app.
 
 ### Android app and its RFID tab
 

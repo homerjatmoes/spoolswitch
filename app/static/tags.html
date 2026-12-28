@@ -49,24 +49,17 @@ select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--li
 <body>
 <div id="top" data-tab="tags"></div><script src="/static/nav.js?v=2"></script>
 <div id="res" class="res" hidden role="status" aria-live="polite"></div>
-<p class="hint">Works out the three bytes a QIDI Box tag should hold (material, color, vendor) for each spool in Spoolman, using the
-printer's own <code>officiall_filas_list.cfg</code>. Copy the hex line into <b>MIFARE Classic Tool</b> (Write Block, sector 1 block 0) and
-tap the tag, or download a <code>.mct</code> dump. Chrome can't write these tags itself.</p>
-
-<div class="card" id="cfgCard">
-  <div class="row"><b id="cfgState">Loading…</b><button id="cfgBtn" class="pri">Upload list…</button></div>
-  <input type="file" id="cfgFile" accept=".cfg,.txt,text/plain" hidden>
-  <p class="hint" style="margin:8px 0 0">Use the same file that's on the printers and in the reader. If you change it, upload it again:
-  the numbers on a tag mean positions in that list.</p>
-  <div class="msg" id="cfgMsg" role="status"></div>
-</div>
+<p class="hint">Works out what a QIDI Box tag should hold for each spool: the closest material and color the printer knows. The printer
+calls every tagged spool QIDI, and uses the material for loading and drying. Copy the hex line into <b>MIFARE Classic Tool</b> (Write Block,
+sector 1 block 0) and tap the tag, or download a <code>.mct</code> dump. Chrome can't write these tags itself.</p>
+<p class="msg" id="msg" role="status">Loading…</p>
 
 <div id="main" hidden>
   <div class="row tools">
     <input type="search" id="q" placeholder="Search brand, type, color, number" aria-label="Search spools">
     <button id="readBtn" hidden>Read tag</button>
     <div class="seg" id="filter" role="group" aria-label="Show">
-      <button data-f="todo" aria-pressed="true">To write</button><button data-f="warn" aria-pressed="false">Check</button><button data-f="all" aria-pressed="false">All</button>
+      <button data-f="todo" aria-pressed="true">To write</button><button data-f="redo" aria-pressed="false">Rewrite</button><button data-f="warn" aria-pressed="false">Check</button><button data-f="all" aria-pressed="false">All</button>
     </div>
   </div>
   <p class="hint" id="count"></p>
@@ -94,14 +87,15 @@ const PAGE = 40;
 const cur = s => s.pick || (s.tag.hex ? {m: s.tag.material, c: s.tag.color, v: s.tag.vendor} : null);
 const line = p => p ? `${hex2(p.m)}${hex2(p.c)}${hex2(p.v)}` + '00'.repeat(13) : '';
 const bytes = p => p ? `${hex2(p.m)}${hex2(p.c)}${hex2(p.v)}` : '';
-const state = s => { const p = cur(s); if (!p) return 'warn';
-  if (s.written) return s.written === bytes(p) ? 'done' : 'warn';
+const state = s => { const p = cur(s);
+  if (s.written) return (s.pick ? s.written === bytes(p) : s.state === 'ok') ? 'done' : 'redo';
+  if (!p) return 'warn';
   return s.tag.notes.length && !s.pick ? 'warn' : 'todo'; };
 
 function visible() {
   const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
   return spools.filter(s => words.every(w => s.find.includes(w)) &&
-    (filter === 'all' || (filter === 'todo' ? state(s) !== 'done' || recent.has(s.id) : state(s) === 'warn')));
+    (filter === 'all' || (filter === 'todo' ? state(s) !== 'done' || recent.has(s.id) : state(s) === filter)));
 }
 function sw(c) { return `<span class="sw" style="background:#${esc(c)}"></span>`; }
 function card(s) {
@@ -109,13 +103,13 @@ function card(s) {
   const mname = p ? (cfg.materials[p.m] || '?') : 'none', vname = p ? (cfg.vendors[p.v] ?? '?') : '';
   const picks = open.has(s.id) ? `<div class="edit">
       <label>Material<select data-k="m">${Object.entries(cfg.materials).map(([n, name]) =>
-        `<option value="${n}"${p && +n === p.m ? ' selected' : ''}>${n} · ${esc(name)}${+n > cfg.stock_max ? ' (past 50)' : ''}</option>`).join('')}</select></label>
+        `<option value="${n}"${p && +n === p.m ? ' selected' : ''}>${n} · ${esc(name)}</option>`).join('')}</select></label>
       <label>Color<select data-k="c">${Object.entries(cfg.colors).map(([n, h]) =>
         `<option value="${n}"${p && +n === p.c ? ' selected' : ''}>${n} · #${h}</option>`).join('')}</select></label>
       <label>Vendor<select data-k="v">${Object.entries(cfg.vendors).map(([n, name]) =>
         `<option value="${n}"${p && +n === p.v ? ' selected' : ''}>${n} · ${esc(name)}</option>`).join('')}</select></label></div>` : '';
-  const status = s.written ? (p && s.written === bytes(p) ? `<span class="ok">✓ written (${s.written})</span>`
-      : `<span class="note">written as ${s.written}; differs from this</span>`) : '';
+  const status = s.written ? (state(s) === 'done' ? `<span class="ok">✓ written (${s.written})</span>`
+      : `<span class="note">${s.state === 'unreadable' ? 'The printer can\'t read this tag' : 'Written with another material or color'} (${s.written})${p ? ': write it again' : ''}</span>`) : '';
   return `<div class="card sp" data-id="${s.id}">
     <div class="head">${sw(s.color.replace('#', '').slice(0, 6) || '333')}<b>#${s.id} ${esc(s.brand)} ${esc(s.name)}<small>${esc(s.type)}${s.location ? ' · ' + esc(s.location) : ''}</small></b></div>
     <div class="pick">${p ? `<span class="v">${p.m} · ${esc(mname)}</span><span class="v">${sw(cfg.colors[p.c] || '333')}${p.c} · #${esc(cfg.colors[p.c] || '?')}</span><span class="v">${p.v} · ${esc(vname)}</span>`
@@ -130,18 +124,14 @@ function card(s) {
 function render() {
   const list = visible();
   $('#count').textContent = `${list.length} spool${list.length === 1 ? '' : 's'}` +
-    (filter === 'todo' ? ' not yet written' : filter === 'warn' ? ' to check' : '');
+    (filter === 'todo' ? ' not yet written' : filter === 'warn' ? ' to check' : filter === 'redo' ? ' with a tag to write again' : '');
   $('#list').innerHTML = list.slice(0, shown).map(card).join('') || '<p class="hint">Nothing here.</p>';
   $('#more').hidden = list.length <= shown;
 }
 async function load() {
   const r = await api('/api/tags');
   cfg = r.cfg;
-  $('#cfgState').textContent = cfg ? `List loaded: ${Object.keys(cfg.materials).length} materials, ${Object.keys(cfg.colors).length} colors, ${Object.keys(cfg.vendors).length} vendors`
-                                   : 'No filament list yet: upload officiall_filas_list.cfg';
-  $('#cfgBtn').className = cfg ? '' : 'pri';
-  $('#main').hidden = !cfg;
-  $('#readBtn').hidden = !(cfg && inApp());
+  $('#msg').hidden = true; $('#main').hidden = false; $('#readBtn').hidden = !inApp();
   spools = r.spools.map(s => ({...s, find: `#${s.id} ${s.brand} ${s.type} ${s.name} ${s.location}`.toLowerCase()}));
   render();
 }
@@ -165,15 +155,6 @@ async function copy(text) {
   const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; document.body.append(ta); ta.select();
   let ok = false; try { ok = document.execCommand('copy'); } catch (e) {} ta.remove(); return ok;
 }
-$('#cfgBtn').onclick = () => $('#cfgFile').click();
-$('#cfgFile').onchange = async e => {
-  const f = e.target.files[0]; if (!f) return;
-  $('#cfgMsg').className = 'msg'; $('#cfgMsg').textContent = 'Uploading…';
-  try { const r = await api('/api/tags/cfg', {method: 'POST', body: await f.text()});
-    $('#cfgMsg').textContent = `Loaded ${r.materials} materials, ${r.colors} colors and ${r.vendors} vendors.`; await load();
-  } catch (err) { $('#cfgMsg').className = 'msg bad'; $('#cfgMsg').textContent = err.message; }
-  e.target.value = '';
-};
 $('#q').oninput = () => { shown = PAGE; render(); };
 $('#filter').onclick = e => { const b = e.target.closest('[data-f]'); if (!b) return; filter = b.dataset.f; shown = PAGE;
   document.querySelectorAll('#filter button').forEach(x => x.setAttribute('aria-pressed', x === b)); render(); };
@@ -189,7 +170,7 @@ $('#list').onclick = async e => {
   if (b.dataset.act === 'copy') { b.textContent = (await copy(line(cur(s)))) ? 'Copied ✓' : 'Copy failed'; setTimeout(() => b.textContent = 'Copy hex', 1500); }
   if (b.dataset.act === 'mark') { const p = cur(s); b.disabled = true;
     try { const r = await api(`/api/tags/${s.id}/written`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({material: p.m, color: p.c, vendor: p.v})}); s.written = r.written; render();
+        body: JSON.stringify({material: p.m, color: p.c, vendor: p.v})}); s.written = r.written; s.state = s.tag.hex && s.tag.hex.startsWith(r.written) ? 'ok' : 'other'; render();
     } catch (err) { b.disabled = false; alert(err.message); } }
 };
 $('#list').onchange = e => { const sel = e.target.closest('select[data-k]'); if (!sel) return;
@@ -206,7 +187,7 @@ window.onTagStatus = async (state, msg) => {
     let saved = 'Spoolman updated.';
     if (p) {
       try { const r = await api(`/api/tags/${s.id}/written`, {method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({material: p.m, color: p.c, vendor: p.v})}); s.written = r.written; recent.add(s.id); }
+          body: JSON.stringify({material: p.m, color: p.c, vendor: p.v})}); s.written = r.written; s.state = s.tag.hex && s.tag.hex.startsWith(r.written) ? 'ok' : 'other'; recent.add(s.id); }
       catch (err) { saved = 'But Spoolman could not be updated: ' + err.message; }
     }
     banner('ok', `✓ Tag written: #${s.id} ${s.brand} ${s.name}`.trim(), `${msg}. ${saved}`);
@@ -224,12 +205,12 @@ window.onTagRead = (uid, block, err) => {
   const m = parseInt(block.slice(0, 2), 16), c = parseInt(block.slice(2, 4), 16), v = parseInt(block.slice(4, 6), 16);
   const blank = /^0+$/.test(block);
   const name = blank ? 'Blank tag (nothing written)' :
-    `${cfg.materials[m] || 'material ' + m} · color ${c} #${cfg.colors[c] || '?'} · ${cfg.vendors[v] ?? 'vendor ' + v}`;
+    `${cfg.materials[m] || 'material ' + m} · color ${c} #${cfg.colors[c] || '?'}` + (cfg.materials[m] && cfg.colors[c] && v < 16 ? '' : " · the printer can't read this tag");
   const key = block.slice(0, 6);
   const same = spools.filter(s => s.written === key || (!s.written && bytes(cur(s)) === key)).slice(0, 6);
   banner('ok', 'Tag: ' + name, `${key}  ·  tag ${uid}` + (same.length && !blank ? `  ·  matches ${same.map(s => '#' + s.id + (s.written ? '' : '?')).join(', ')}` : ''));
 };
-load().catch(err => { $('#cfgState').textContent = 'Could not load: ' + err.message; });
+load().catch(err => { $('#msg').textContent = 'Could not load: ' + err.message; });
 </script>
 </body>
 </html>

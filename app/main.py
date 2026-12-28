@@ -130,9 +130,8 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         switcher = Switcher(settings, slotmap, sm, watcher, History(db_path), on_moves=sync.push_moves)
         temps = Temps(sm, sync, settings.data_dir)
         colors = Colors(sm, sync, settings.data_dir)
-        tags = qidi_tags.TagStore(settings.data_dir)
         logos = spool_labels.Logos(client, settings.data_dir / "logos")
-        state.update(temps=temps, colors=colors, stock=stock.Stock(sm, settings.data_dir), tags=tags, logos=logos, client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
+        state.update(temps=temps, colors=colors, stock=stock.Stock(sm, settings.data_dir), logos=logos, client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
         tasks = []
         if settings.watcher_enabled:
             tasks += [asyncio.create_task(watcher.run()), asyncio.create_task(sync.run())]
@@ -795,46 +794,37 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         return Response(labels.label_thermal(url, p.label, p.labels()[slot[1]]), media_type="image/png", headers=headers)
 
     # ---- QIDI Box tags ------------------------------------------------------------
+    QIDI_LIST = {"materials": qidi_tags.MATERIALS, "colors": qidi_tags.COLORS, "vendors": qidi_tags.VENDORS}
+
+    def _written(s: dict) -> str:
+        return (extra_value(s, qidi_tags.EXTRA_KEY) or "").upper()
+
     @app.get("/tags")
     async def tags_page():
         return _page("tags.html")
 
     @app.get("/api/tags")
     async def api_tags():
-        """Every active spool with the three tag bytes suggested for it, plus the printer's list for the pickers."""
-        table = state["tags"].table()
-        if table is None:
-            return {"cfg": None, "spools": []}
+        """Every active spool with the three tag bytes suggested for it, plus the printer's numbers for the pickers."""
         spools = await _spools()
         links = _link_codes(spools)
         rows = []
         for s in sorted(spools, key=lambda s: -s["id"]):
             t = state["sync"].db.cache_get(links[s["id"]]) if s["id"] in links else None
-            tag = qidi_tags.suggest(s, table, tdfp_color=(t or {}).get("color") or "")
+            tag = qidi_tags.suggest(s, tdfp_color=(t or {}).get("color") or "")
             lb = _spool_label(s, links)
             rows.append({**summarize(s), "brand": lb["brand"], "type": lb["material"], "name": lb["name"],
-                         "written": (extra_value(s, qidi_tags.EXTRA_KEY) or "").upper(), "tag": tag})
-        return {"cfg": {"materials": table.materials, "colors": table.colors, "vendors": table.vendors,
-                        "stock_max": qidi_tags.STOCK_MAX_MATERIAL}, "spools": rows}
-
-    @app.post("/api/tags/cfg")
-    async def api_tags_cfg(request: Request):
-        """Upload officiall_filas_list.cfg as the request body (plain text)."""
-        raw = await request.body()
-        if len(raw) > 200_000:
-            raise HTTPException(413, "that file is too big for a filament list")
-        try:
-            table = state["tags"].save(raw.decode("utf-8", errors="replace"))
-        except ValueError as exc:
-            raise HTTPException(400, str(exc))
-        log.info("QIDI list loaded: %d materials, %d colors, %d vendors", len(table.materials), len(table.colors), len(table.vendors))
-        return {"materials": len(table.materials), "colors": len(table.colors), "vendors": len(table.vendors)}
+                         "written": _written(s), "state": qidi_tags.state(_written(s), tag), "tag": tag})
+        return {"cfg": QIDI_LIST, "spools": rows}
 
     def _bytes(material: int, color: int, vendor: int) -> str:
         try:
-            return qidi_tags.tag_hex(material, color, vendor)[:6]
+            value = qidi_tags.tag_hex(material, color, vendor)[:6]
         except ValueError as exc:
             raise HTTPException(400, str(exc))
+        if not qidi_tags.readable(value):
+            raise HTTPException(400, "the printer can't read a tag with these numbers")
+        return value
 
     @app.get("/tags/spool/{spool_id}.mct")
     async def tags_mct(spool_id: int, m: int, c: int, v: int):
@@ -873,7 +863,6 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     @app.get("/api/rfid")
     async def api_rfid():
         """Every active spool with what its box shows, and what a QIDI and a Creality tag for it should hold."""
-        table = state["tags"].table()
         spools = await _spools()
         links = _link_codes(spools)
         rows = []
@@ -883,15 +872,15 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             slot = state["slotmap"].resolve(s.get("location"))
             kind = state["slotmap"].printer(slot[0]).type if slot else None
             info = dict(lb["rows"])
+            qidi = qidi_tags.suggest(s, tdfp_color=(t or {}).get("color") or "")
             rows.append({**summarize(s), "brand": lb["brand"], "type": lb["material"], "name": lb["name"],
                          "nozzle": info.get("Nozzle", ""), "bed": info.get("Bed", ""), "printer": kind, "tags": _tags(s),
-                         "qidi_written": (extra_value(s, qidi_tags.EXTRA_KEY) or "").upper(),
+                         "qidi_written": _written(s), "qidi_state": qidi_tags.state(_written(s), qidi),
                          "creality_written": extra_value(s, creality_tags.EXTRA_KEY) or "",
-                         "qidi": qidi_tags.suggest(s, table, tdfp_color=(t or {}).get("color") or "") if table else None,
-                         "creality": creality_tags.suggest(s, qidi_tags.tag_color(s, table.colors if table else None))})
+                         "qidi": qidi, "creality": creality_tags.suggest(s, qidi_tags.tag_color(s))})
         rows.sort(key=lambda r: r["label"].lower())
         return {"spools": rows, "creality_materials": creality_tags.MATERIALS,
-                "cfg": {"materials": table.materials, "colors": table.colors, "vendors": table.vendors} if table else None}
+                "cfg": QIDI_LIST}
 
     MARKS = {"qidi": (qidi_tags.EXTRA_KEY, "QIDI tag"), "creality": (creality_tags.EXTRA_KEY, "Creality tag")}
 
