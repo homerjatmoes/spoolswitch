@@ -103,7 +103,7 @@ material number, color number, maker, then zeros (`02 07 00 00...` is material 2
 
 The Q2 and Plus 5 look these numbers up in tables built into their firmware, not in `officiall_filas_list.cfg`, so entries added to that file
 don't work on tags. The tables are in `app/qidi_tags.py`. Each spool gets the closest material in them: ABS is written as ABS Rapido, PLA+ as PLA Basic,
-PCTG as PETG Basic, nylon as UltraPA. PC and PVA have no working number, so no tag is offered. The printer calls every tagged spool QIDI.
+PCTG as PETG Basic, nylon as UltraPA. PC as PC/ABS-FR, PVA as PLA Basic (their own numbers, 23 and 47, are read as PLA Basic). The printer calls every tagged spool QIDI.
 
 1. Each spool shows the closest material and the nearest of the 24 colors (CIEDE2000; a warning above 20 means it is a poor stand-in).
    **Change** opens pickers.

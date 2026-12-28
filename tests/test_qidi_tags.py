@@ -46,13 +46,14 @@ def test_nearest_color():
     ("PETG", "PETG Translucent Red", "PETG Translucent"), ("PETG", "Black", "PETG Basic"), ("PETG", "High Speed Blue", "PETG Rapido"),
     ("PCTG", "Black", "PETG Basic"), ("ABS", "Black", "ABS Rapido"), ("ABS+", "Black", "ABS Rapido"), ("ASA", "Black", "ASA"),
     ("TPU", "95A Black", "TPU 95A-HF"), ("Nylon", "Easy Black", "UltraPA"), ("PA Easy", "Black", "UltraPA"), ("PA6-CF", "Black", "PA6-CF"),
+    ("PC", "Clear", "PC/ABS-FR"), ("PVA", "Natural", "PLA Basic"),
 ])
 def test_pick_material(material, text, want):
     assert MATERIALS[pick_material(material, text)[0]] == want
 
 
-@pytest.mark.parametrize("material", ["PEEK", "PC", "PVA", ""])
-def test_no_tag_rather_than_one_read_as_pla(material):
+@pytest.mark.parametrize("material", ["PEEK", "HIPS", ""])
+def test_no_tag_for_what_the_printer_lacks(material):
     n, why, _ = pick_material(material, "Natural")
     assert n is None and "set the slot on its screen" in why
 
@@ -68,7 +69,7 @@ def test_suggest():
     t = suggest(mk_spool(7, "Polymaker", "PLA", "Matte Sakura Pink", "FE98FE"))
     assert (t["material"], t["color"], t["vendor"], t["hex"]) == (2, 7, 0, tag_hex(2, 7, 0)) and t["notes"] == []
     assert suggest(mk_spool(8, "QIDI", "ABS", "Black", "000000"))["hex"][:6] == "0B0201"
-    for material in ("PCTG", "Nylon"):
+    for material in ("PCTG", "Nylon", "PC", "PVA"):
         t = suggest(mk_spool(9, "Overture", material, "Black", "000000"))
         assert t["hex"] and len(t["notes"]) == 1
 
@@ -78,7 +79,7 @@ def test_suggest():
 
     t = suggest(mk_spool(10, "Polymaker", "PLA", "Unknown", ""))
     assert t["hex"] is None and any("no color" in n for n in t["notes"])
-    assert suggest(mk_spool(11, "Polymaker", "PC", "Black", "000000"))["hex"] is None
+    assert suggest(mk_spool(11, "Polymaker", "HIPS", "Black", "000000"))["hex"] is None
 
 
 def test_far_color_is_flagged():

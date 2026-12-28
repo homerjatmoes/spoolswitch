@@ -141,6 +141,8 @@ _RULES: list[tuple[str, str, str, str]] = [
     (r"^TPU", r"aero", "TPU-Aero", ""),
     (r"^TPU", r"\bgf\b|glass", "TPU-GF", ""),
     (r"^TPU", r"", "TPU 95A-HF", ""),
+    (r"^PC$", r"", "PC/ABS-FR", "a tag can't say PC: closest is PC/ABS-FR, which dries the same. Generic PC can be picked on the printer's screen"),
+    (r"^PVA$", r"", "PLA Basic", "the printer has no PVA: closest is PLA Basic, for its low drying temperature. The slot will say PLA"),
     (r"^PA|NYLON", r"\bcf\b|carbon(?! ?black)", "PA6-CF", ""),
     (r"^PA|NYLON", r"\bgf\b|glass", "PAHT-GF", "closest is PAHT-GF, which may run hotter than this nylon: check the temperature on the printer"),
     (r"^PA|NYLON", r"", "UltraPA", "closest is UltraPA, which runs at 250 to 300 °C: check the temperature on the printer"),
