@@ -34,6 +34,7 @@ COLORS = {
     1: "FAFAFA", 2: "060606", 3: "D9E3ED", 4: "5CF30F", 5: "63E492", 6: "2850FF", 7: "FE98FE", 8: "DFD628",
     9: "228332", 10: "99DEFF", 11: "1714B0", 12: "CEC0FE", 13: "CADE4B", 14: "1353AB", 15: "5EA9FD", 16: "A878FF",
     17: "FE717A", 18: "FF362D", 19: "E2DFCD", 20: "898F9B", 21: "6E3812", 22: "CAC59F", 23: "F28636", 24: "B87F2B"}
+BLACK, DARK = 2, (9, 11, 14, 21)             # green, two blues, brown: what stands in for dark colors
 VENDORS = {0: "Generic", 1: "QIDI"}
 NUMBER = {name: n for n, name in MATERIALS.items()}
 
@@ -54,6 +55,11 @@ def _lab(rgb: str) -> tuple[float, float, float]:
     f = lambda t: t ** (1 / 3) if t > 216 / 24389 else (24389 / 27 * t + 16) / 116
     fx, fy, fz = f(x), f(y), f(z)
     return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+
+
+def _hue(rgb: str) -> float:
+    _, a, b = _lab(rgb)
+    return math.degrees(math.atan2(b, a))
 
 
 def delta_e(a: str, b: str) -> float:
@@ -90,8 +96,12 @@ def delta_e(a: str, b: str) -> float:
 
 
 def nearest_color(rgb: str, palette: dict[int, str] = COLORS) -> tuple[int, float]:
-    """(color number, delta E) of the palette color closest to rgb."""
+    """(color number, delta E) of the palette color closest to rgb. The palette has no dark green or navy, so a dark color
+    can be closest to black: one that isn't a gray gets the DARK color of the nearest hue instead."""
     best = min(palette, key=lambda n: delta_e(rgb, palette[n]))
+    if best == BLACK and palette is COLORS and math.hypot(*_lab(rgb)[1:]) > GRAY:
+        turn = lambda n: abs((_hue(rgb) - _hue(palette[n]) + 180) % 360 - 180)
+        best = min(DARK, key=turn)
     return best, delta_e(rgb, palette[best])
 
 

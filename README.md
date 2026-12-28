@@ -106,6 +106,7 @@ don't work on tags. The tables are in `app/qidi_tags.py`. Each spool gets the cl
 PCTG as PETG Basic, nylon as UltraPA. PC as PC/ABS-FR, PVA as PLA Basic (their own numbers, 23 and 47, are read as PLA Basic). The printer calls every tagged spool QIDI.
 
 1. Each spool shows the closest material and the nearest of the 24 colors (CIEDE2000; a warning above 20 means it is a poor stand-in).
+   A dark olive, green, blue or brown that would come out black gets the green, blue or brown nearest in hue; blacks and charcoals stay black.
    **Change** opens pickers.
 2. **Copy hex** and paste it in MIFARE Classic Tool (Write Block, block 4 of sector 1), or download a **.mct** dump
    (a blank tag with block 4 set and factory trailers; import it in MCT and write it. Use it only on tags that still have the factory keys, and leave block 0 alone).

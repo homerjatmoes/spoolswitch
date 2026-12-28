@@ -39,6 +39,14 @@ def test_nearest_color():
     assert nearest_color("FE98FE") == (7, 0.0)
 
 
+@pytest.mark.parametrize("rgb,want", [
+    ("66704E", 9), ("3D4429", 9), ("0B3D1E", 9), ("12332B", 9), ("0B3B40", 9),               # olive, forest, pine, teal
+    ("0A1A3A", 14), ("14213D", 14), ("3B1546", 11), ("2E1A12", 21), ("3B0A12", 21),          # navy, purple, chocolate, maroon
+    ("000000", 2), ("1A1A1A", 2), ("101820", 2), ("211D1B", 2), ("2B2F36", 2), ("2A3439", 2), ("3C3C3C", 2)])   # black, charcoal
+def test_dark_colors_are_not_black(rgb, want):
+    assert nearest_color(rgb)[0] == want
+
+
 @pytest.mark.parametrize("material,text,want", [
     ("PLA", "PLA Matte Arctic Teal", "PLA Matte"), ("PLA", "PLA Silk Gold", "PLA Silk"), ("PLA", "Galaxy Black", "PLA Basic"),
     ("PLA", "Sparkle Red", "PLA Basic"), ("PLA", "PLA+ High Speed Gray", "PLA Rapido"), ("PLA+", "Red", "PLA Basic"), ("PLA", "Red", "PLA Basic"),
