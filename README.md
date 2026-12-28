@@ -116,7 +116,7 @@ takes the place of Tags (the menu still opens the Tags page). It has three butto
   material code, the exact color). For a multicolor spool, tap the color that goes on the tag; it is remembered in `tag_color`. Until
   then it is the first one that isn't black, white or gray. It reads the tag back to check it and marks the spool in Spoolman (`qidi_tag`, `creality_tag`).
 - **Format** makes a tag blank again, also one written as a Creality tag. A tag that holds something is never erased without asking,
-  unless it is the chosen spool's own tag.
+  unless it is the chosen spool's own tag of the same kind. A tag holds one kind at a time: a spool that needs both gets two tags.
 
 How it treats a tag:
 - Only sectors 1 and 2 are touched. A Creality tag's sector 1 is encrypted and locked with a key worked out from the tag's serial

@@ -74,6 +74,8 @@ class TagWritten(BaseModel):
 
 class TagUid(BaseModel):
     uid: str
+    kind: str = ""                 # what the tag holds, as in TagWritten; empty if unknown
+    value: str = ""
 
 
 class LinkReq(BaseModel):
@@ -725,8 +727,10 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     async def rfid_page():
         return _page("rfid.html")
 
-    def _uids(s: dict) -> list[str]:
-        return [u for u in (extra_value(s, creality_tags.UID_KEY) or "").upper().split(",") if u]
+    def _tags(s: dict) -> dict[str, str]:
+        """The tags on a spool: serial number -> qidi, creality or "" (1.7.0 didn't note which)."""
+        parts = [t.partition(":") for t in (extra_value(s, creality_tags.UID_KEY) or "").split(",") if t]
+        return {u.upper(): k for u, _, k in parts}
 
     def _uid(text: str) -> str:
         uid = text.strip().upper()
@@ -748,7 +752,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             kind = state["slotmap"].printer(slot[0]).type if slot else None
             info = dict(lb["rows"])
             rows.append({**summarize(s), "brand": lb["brand"], "type": lb["material"], "name": lb["name"],
-                         "nozzle": info.get("Nozzle", ""), "bed": info.get("Bed", ""), "printer": kind, "uids": _uids(s),
+                         "nozzle": info.get("Nozzle", ""), "bed": info.get("Bed", ""), "printer": kind, "tags": _tags(s),
                          "qidi_written": (extra_value(s, qidi_tags.EXTRA_KEY) or "").upper(),
                          "creality_written": extra_value(s, creality_tags.EXTRA_KEY) or "",
                          "qidi": qidi_tags.suggest(s, table, tdfp_color=(t or {}).get("color") or "") if table else None,
@@ -757,7 +761,18 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         return {"spools": rows, "creality_materials": creality_tags.MATERIALS,
                 "cfg": {"materials": table.materials, "colors": table.colors, "vendors": table.vendors} if table else None}
 
-    async def _set_uid(uid: str, spool_id: int | None, extra: dict[str, str] | None = None) -> None:
+    MARKS = {"qidi": (qidi_tags.EXTRA_KEY, "QIDI tag"), "creality": (creality_tags.EXTRA_KEY, "Creality tag")}
+
+    def _tag_fields(s: dict, tags: dict[str, str], was: str | None) -> dict[str, str]:
+        """The spool's fields once its tags are `tags`. was: what the changed tag held before ("" unknown, None: it is
+        new here). A tag holds one kind at a time, so a "written" mark goes when no tag of the spool can hold it anymore."""
+        fields = {creality_tags.UID_KEY: ",".join(f"{u}:{k}" if k else u for u, k in tags.items())}
+        for kind, (key, _) in MARKS.items():
+            if was is not None and was in ("", kind) and extra_value(s, key) and not {"", kind} & set(tags.values()):
+                fields[key] = ""
+        return fields
+
+    async def _set_uid(uid: str, spool_id: int | None, kind: str = "", extra: dict[str, str] | None = None) -> None:
         """A tag belongs to one spool: give it to spool_id (None: to no spool) and take it from any other."""
         sm, spools = state["sm"], await _spools()
         if spool_id is not None and not any(s["id"] == spool_id for s in spools):
@@ -765,46 +780,49 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         try:
             await sm.ensure_text_field(creality_tags.UID_KEY, "Tag number")
             for s in spools:
-                have = _uids(s)
+                have = _tags(s)
                 if s["id"] == spool_id:
-                    fields = {creality_tags.UID_KEY: ",".join(dict.fromkeys([*have, uid])), **(extra or {})}
+                    fields = {**_tag_fields(s, {**have, uid: kind or have.get(uid, "")}, have.get(uid)), **(extra or {})}
                 elif uid in have:
-                    left = [u for u in have if u != uid]
-                    fields = {creality_tags.UID_KEY: ",".join(left)}
-                    if not left:               # its only tag now holds something else, so it needs a new one
-                        fields.update({k: "" for k in (qidi_tags.EXTRA_KEY, creality_tags.EXTRA_KEY) if extra_value(s, k)})
+                    fields = _tag_fields(s, {u: k for u, k in have.items() if u != uid}, have[uid])
                 else:
                     continue
                 await sm.patch(s["id"], {"extra": {k: json.dumps(v) for k, v in fields.items()}})
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"Spoolman: {error_text(exc)}")
 
+    async def _mark(kind: str, value: str) -> dict[str, str]:
+        """The spool field that says what was written, once checked and registered."""
+        if not (kind == "qidi" and re.fullmatch(r"[0-9A-Fa-f]{6}", value) or kind == "creality" and value in creality_tags.MATERIALS):
+            raise HTTPException(400, "not something a tag can hold")
+        try:
+            await state["sm"].ensure_text_field(*MARKS[kind])
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman: {error_text(exc)}")
+        return {MARKS[kind][0]: value.upper()}
+
     @app.post("/api/rfid/{spool_id}/written")
     async def api_rfid_written(spool_id: int, body: TagWritten):
         uid = _uid(body.uid)
-        if body.kind == "qidi" and re.fullmatch(r"[0-9A-Fa-f]{6}", body.value):
-            key, name, value = qidi_tags.EXTRA_KEY, "QIDI tag", body.value.upper()
-        elif body.kind == "creality" and body.value in creality_tags.MATERIALS:
-            key, name, value = creality_tags.EXTRA_KEY, "Creality tag", body.value
-        else:
-            raise HTTPException(400, "not something a tag can hold")
-        extra, color = {key: value}, body.color.upper()
+        color = body.color.upper()
         if color and not re.fullmatch(r"[0-9A-F]{6}", color):
             raise HTTPException(400, "not a color")
-        try:
-            await state["sm"].ensure_text_field(key, name)
-            if color:
+        extra = await _mark(body.kind, body.value)
+        if color:
+            try:
                 await state["sm"].ensure_text_field(qidi_tags.COLOR_KEY, "Color on the tag")
-                extra[qidi_tags.COLOR_KEY] = color
-        except httpx.HTTPError as exc:
-            raise HTTPException(502, f"Spoolman: {error_text(exc)}")
-        await _set_uid(uid, spool_id, extra)
-        return {"written": value}
+            except httpx.HTTPError as exc:
+                raise HTTPException(502, f"Spoolman: {error_text(exc)}")
+            extra[qidi_tags.COLOR_KEY] = color
+        await _set_uid(uid, spool_id, body.kind, extra)
+        return {"written": body.value.upper()}
 
     @app.post("/api/rfid/{spool_id}/tag")
     async def api_rfid_tag(spool_id: int, body: TagUid):
-        """Remember that this tag, written earlier, is on this spool."""
-        await _set_uid(_uid(body.uid), spool_id)
+        """Remember that this tag, just read, is on this spool, and what it holds."""
+        uid = _uid(body.uid)
+        extra = await _mark(body.kind, body.value) if body.value else {}
+        await _set_uid(uid, spool_id, body.kind if extra else "", extra)
         return {"ok": True}
 
     @app.post("/api/rfid/formatted")

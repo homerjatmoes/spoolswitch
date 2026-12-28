@@ -32,15 +32,25 @@ def test_a_tag_belongs_to_one_spool(client, world):
     assert len(r[1]["qidi"]["hex"]) == 32 and len(r[4]["creality"]["text"]) == 96
 
     wrote = lambda i, **b: client.post(f"/api/rfid/{i}/written", json=b)
+    A, B = "04A1B2C3", "0A0B0C0D"
     assert wrote(1, uid="04a1b2c3", kind="qidi", value="270202").status_code == 200
-    assert extra(1) == {"tag_uid": "04A1B2C3", "qidi_tag": "270202"}
-    assert client.post("/api/rfid/1/tag", json={"uid": "0A0B0C0D"}).status_code == 200                # a second tag
-    assert extra(1)["tag_uid"] == "04A1B2C3,0A0B0C0D"
-    wrote(4, uid="04A1B2C3", kind="creality", value="04001")                                          # reused for another spool
-    assert extra(1) == {"tag_uid": "0A0B0C0D", "qidi_tag": "270202"} and extra(4) == {"tag_uid": "04A1B2C3", "creality_tag": "04001"}
-    client.post("/api/rfid/formatted", json={"uid": "04A1B2C3"})
+    assert extra(1) == {"tag_uid": f"{A}:qidi", "qidi_tag": "270202"}
+    wrote(1, uid=A, kind="creality", value="06001")                                                   # the same tag, the other kind
+    assert extra(1) == {"tag_uid": f"{A}:creality", "qidi_tag": "", "creality_tag": "06001"}
+    assert client.post("/api/rfid/1/tag", json={"uid": B, "kind": "qidi", "value": "270202"}).status_code == 200     # a second tag
+    assert extra(1) == {"tag_uid": f"{A}:creality,{B}:qidi", "qidi_tag": "270202", "creality_tag": "06001"}
+    wrote(4, uid=A, kind="creality", value="04001")                                                   # reused for another spool
+    assert extra(1) == {"tag_uid": f"{B}:qidi", "qidi_tag": "270202", "creality_tag": ""}
+    assert extra(4) == {"tag_uid": f"{A}:creality", "creality_tag": "04001"}
+    client.post("/api/rfid/formatted", json={"uid": A})
     assert extra(4) == {"tag_uid": "", "creality_tag": ""}
-    assert client.get("/api/rfid").json()["spools"][0]["uids"] in ([], ["0A0B0C0D"])
+
+    world.spools[4]["extra"] = {"tag_uid": f'"{A}"', "qidi_tag": '"270202"', "creality_tag": '"04001"'}     # as 1.7.0 left it
+    client.post("/api/rfid/4/tag", json={"uid": A, "kind": "creality", "value": "04001"})             # reading it puts it right
+    assert extra(4) == {"tag_uid": f"{A}:creality", "qidi_tag": "", "creality_tag": "04001"}
+    world.spools[4]["extra"] = {"qidi_tag": '"270202"'}                                               # a QIDI tag from before serial numbers
+    wrote(4, uid=A, kind="creality", value="04001")
+    assert extra(4)["qidi_tag"] == "270202"
 
     assert wrote(1, uid="nope", kind="qidi", value="270202").status_code == 400
     assert wrote(1, uid="04A1B2C3", kind="creality", value="99999").status_code == 400

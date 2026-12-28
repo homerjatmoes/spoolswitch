@@ -11,7 +11,7 @@ from .spoolman import spool_colors
 from .stock import material_of, words_of
 
 EXTRA_KEY = "creality_tag"       # Spoolman spool field: the material code written
-UID_KEY = "tag_uid"              # Spoolman spool field: the serial numbers of the tags on this spool, comma-separated
+UID_KEY = "tag_uid"              # Spoolman spool field: the tags on this spool, "04A1B2C3:qidi,0A0B0C0D:creality"
 PAYLOAD = 96                     # characters: the first 48 are encrypted on the tag, the rest name the printer
 
 MATERIALS = {

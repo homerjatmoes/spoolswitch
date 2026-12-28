@@ -182,18 +182,26 @@ function ask(title, text, buttons) {
 function start(op, more) {
   if (job && !more) { app.cancel(); const same = job.op === op; job = null; if (same) { say('', ''); render(); return; } }
   const s = one && byId(one), j = {op};
-  if (op === 'write') { const t = tag(s); Object.assign(j, {kind, data: t.data, own: s.uids, spool: s.id, value: t.value, color: t.color}); }
+  if (op === 'write') { const t = tag(s); Object.assign(j, {kind, data: t.data, own: Object.keys(s.tags).filter(u => s.tags[u] === kind), spool: s.id, value: t.value, color: t.color}); }
   Object.assign(j, more || {});
   unknownUid = null;
   const err = app.rfid(JSON.stringify(j));
   if (err) { job = null; say('err', err); } else { job = j; say('', 'Hold the tag to the back of the phone…'); }
   render();
 }
+// What the app read, as the server keeps it. A tag holds one kind at a time, so reading it also puts the marks right.
+const content = r => r.kind === 'qidi' ? {kind: 'qidi', value: r.block.slice(0, 6)}
+  : r.kind === 'creality' && mats[r.text.slice(12, 17)] ? {kind: 'creality', value: r.text.slice(12, 17)} : {};
+async function remember(id, r) {
+  const c = content(r), s = byId(id);
+  if (s.tags[r.uid] && s.tags[r.uid] === c.kind && s[c.kind + '_written'] === c.value) return;
+  await api(`/api/rfid/${id}/tag`, {uid: r.uid, ...c}); await load();
+}
 // What a tag says, and the spools it could be on.
 function describe(r) {
   if (r.kind === 'qidi') {
     const [m, c, v] = [0, 2, 4].map(i => parseInt(r.block.slice(i, i + 2), 16)), key = r.block.slice(0, 6);
-    let hits = spools.filter(s => s.qidi_written === key && !s.uids.length);
+    let hits = spools.filter(s => s.qidi_written === key && !Object.keys(s.tags).length);
     if (!hits.length) hits = spools.filter(s => s.qidi_written === key);
     if (!hits.length) hits = spools.filter(s => s.qidi && s.qidi.hex && s.qidi.hex.startsWith(key));
     return {name: 'QIDI tag', holds: cfg ? `${cfg.materials[m] || 'material ' + m}, color #${cfg.colors[c] || '?'}, ${cfg.vendors[v] ?? 'vendor ' + v}` : key, hits};
@@ -208,13 +216,14 @@ function describe(r) {
 }
 function onRead(r) {
   if (r.kind === 'locked') return ask('This tag can\'t be read', 'It is locked with a key the app doesn\'t know, so it can\'t be formatted either. A maker\'s own spool may use its own lock.', [['Dismiss']]);
-  const own = spools.find(s => s.uids.includes(r.uid)), d = describe(r);
+  const own = spools.find(s => r.uid in s.tags), d = describe(r);
   if (r.kind === 'blank') { say('ok', '✓ Blank tag, ready to write'); return; }
   if (r.kind === 'other') return ask('This tag can\'t be read', 'It holds data that isn\'t a QIDI or Creality tag. Formatting erases it so it can be written again.',
     [['Dismiss'], ['Format tag', () => start('format', {confirmed: r.uid}), 'danger']]);
-  if (own) { choose(own.id); say('ok', `✓ ${d.name} read: ${d.holds}`); return; }
+  if (own) { choose(own.id); say('ok', `✓ ${d.name} read: ${d.holds}`);
+    remember(own.id, r).catch(e => say('err', `Tag read, but Spoolman could not be updated: ${e.message}`)); return; }
   one = null; $('#q').value = '';
-  unknownUid = {uid: r.uid, ids: d.hits.length ? d.hits.map(s => s.id) : null};
+  unknownUid = {read: r, ids: d.hits.length ? d.hits.map(s => s.id) : null};
   say('ok', `✓ ${d.name}: ${d.holds}`);
 }
 window.onRfid = async r => {
@@ -223,10 +232,11 @@ window.onRfid = async r => {
   if (r.error) { say('err', r.error); render(); return; }
   if (r.op === 'read') { say('', ''); onRead(r); render(); return; }
   if (r.ask) {
-    const d = describe(r), own = spools.find(s => s.uids.includes(r.uid));
-    const on = own ? `It belongs to ${label(own)}.` : 'If it came on a new QIDI or Creality spool, dismiss this and use another tag.';
+    const d = describe(r), own = spools.find(s => r.uid in s.tags);
+    const same = own && j.op === 'write' && own.id === j.spool;
+    const on = same ? 'It is on this spool. A tag holds one kind at a time: to keep both, use a second tag.' : own ? `It belongs to ${label(own)}.` : 'If it came on a new QIDI or Creality spool, dismiss this and use another tag.';
     say('', '');
-    ask(j.op === 'format' ? 'Format this tag?' : 'This tag isn\'t empty', `${d.name} holding ${d.holds}. ${on} ${j.op === 'format' ? 'Formatting erases it so it can be written again.' : 'Erase it and write the new spool?'}`,
+    ask(j.op === 'format' ? 'Format this tag?' : 'This tag isn\'t empty', `${d.name} holding ${d.holds}. ${on} ${j.op === 'format' ? 'Formatting erases it so it can be written again.' : `Erase it and write ${same ? `a ${j.kind === 'qidi' ? 'QIDI' : 'Creality'} tag` : 'the new spool'}?`}`,
       [['Dismiss', () => { app.cancel(); render(); }], [j.op === 'format' ? 'Format tag' : 'Erase and write', () => { const {op, ...rest} = j; start(op, {...rest, confirmed: r.uid}); }, 'danger']]);
     render(); return;
   }
@@ -248,7 +258,7 @@ $('#list').onclick = async e => {
   if (b.dataset.id === 'all') { unknownUid.ids = null; render(); return; }
   const id = +b.dataset.id, tagged = unknownUid; unknownUid = null;
   choose(id);
-  if (tagged) try { await api(`/api/rfid/${id}/tag`, {uid: tagged.uid}); byId(id).uids.push(tagged.uid); say('ok', '✓ This tag is remembered for this spool.'); }
+  if (tagged) try { await remember(id, tagged.read); say('ok', '✓ This tag is remembered for this spool.'); }
     catch (err) { say('err', 'Could not remember the tag: ' + err.message); }
 };
 $('#kind').onclick = e => { const b = e.target.closest('[data-k]'); if (!b || job) return; kind = b.dataset.k;
