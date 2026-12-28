@@ -236,5 +236,5 @@ The **OrcaSlicer** tab shows the profile picked for every filament, on the QIDI 
 (max volumetric speed); one that is filled in wins on every printer. **Fan, fastest** at 0 turns every part cooling fan off, also on overhangs. Max flow is
 left out when OrcaSlicer's printer has a nozzle under 0.4 mm, which keeps the stock value. Spoolman's
 Extruder temp and Bed temp count too. On the QIDI printers the chamber temperature comes from the rules when the profile has none,
-since OrcaSlicer's any-printer profiles never set it. The list of stock profiles is `app/orca_catalog.json`, made from OrcaSlicer 2.5.4 by
+since OrcaSlicer's any-printer profiles never set it. The list of stock profiles is `app/orca_catalog.json`, made from OrcaSlicer 2.5.5 by
 `scripts/build_orca_catalog.py`. Needs plugin v0.4.0, and v0.4.2 for fans and flow; older versions keep working as before.

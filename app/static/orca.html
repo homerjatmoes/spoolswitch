@@ -70,7 +70,7 @@ function card(r) {
   const own = Object.keys(r.settings).length;
   return `<div class="card" data-id="${r.id}"><div class="head"><span class="sw" style="background:#${esc(r.color || '333')}"></span><b>${esc(r.label)}
       <small>${r.spools.map(i => '#' + i).join(', ')}</small></b><button data-act="own" aria-expanded="${open.has(r.id)}">Own settings${own ? ` (${own})` : ''}</button></div>
-    <div class="kinds">${KINDS.map(([k, title]) => `<div class="kind"><div><span>${title}</span><small class="${r[k].from === 'none' || !r[k].known ? 'none' : ''}">${r[k].profile && !r[k].known ? 'not in OrcaSlicer 2.5.4' : FROM[r[k].from]}</small></div>
+    <div class="kinds">${KINDS.map(([k, title]) => `<div class="kind"><div><span>${title}</span><small class="${r[k].from === 'none' || !r[k].known ? 'none' : ''}">${r[k].profile && !r[k].known ? 'not in OrcaSlicer 2.5.5' : FROM[r[k].from]}</small></div>
       <select data-k="${k}" aria-label="Profile on the ${title}"><option value="">Automatic</option>${(r[k].known ? [] : r[k].profile ? [r[k].profile] : []).concat(names[k]).map(n =>
         `<option${n === r[k].profile ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select><div class="t">${temps(k, r[k].temps)}</div></div>`).join('')}</div>
     ${open.has(r.id) ? `<div class="own"><p class="hint">Fill in only what should differ from the profile. A value here wins on every printer. Fan, fastest at 0 turns every part cooling fan off. Max flow is for a 0.4 mm or larger nozzle.${

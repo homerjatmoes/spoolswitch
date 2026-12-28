@@ -1,7 +1,7 @@
 """Rebuild app/orca_catalog.json from OrcaSlicer's own profiles (run by hand when OrcaSlicer is updated).
 
-    git clone --depth 1 -b v2.5.4 https://github.com/OrcaSlicer/OrcaSlicer.git
-    python scripts/build_orca_catalog.py OrcaSlicer 2.5.4
+    git clone --depth 1 -b v2.5.5 https://github.com/OrcaSlicer/OrcaSlicer.git
+    python scripts/build_orca_catalog.py OrcaSlicer 2.5.5
 
 The file lists each stock filament profile by its name without the printer part ("PolyLite ABS"), its brand and type,
 and its main temperatures, fan speeds and max flow: on the QIDI printers, on the SPARKX i7, and in the any-printer library.
