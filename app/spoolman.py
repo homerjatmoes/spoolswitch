@@ -135,6 +135,11 @@ class Spoolman:
                 body = {"name": name, "field_type": ftype, "order": order + n, **({"unit": unit} if unit else {})}
                 (await self.http.post(f"{self.api}/field/filament/{key}", json=body)).raise_for_status()
 
+    async def filament_field_type(self, key: str) -> str | None:
+        r = await self.http.get(f"{self.api}/field/filament")
+        r.raise_for_status()
+        return next((f.get("field_type") for f in r.json() if f.get("key") == key), None)
+
 
 # ---- creating spools (used by 3DFP sync) ---------------------------------------------
 DENSITY = {"PLA": 1.24, "PETG": 1.27, "ABS": 1.04, "ASA": 1.07, "TPU": 1.21, "PC": 1.20,

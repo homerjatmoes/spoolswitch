@@ -1,11 +1,11 @@
 // Shared header for every page: brand, version, this month's 3DFP requests left, and the page tabs.
-// A page puts <div id="top" data-tab="slots|sync|labels|spool-labels|tags|rfid|orca"></div> where the header goes and loads this file.
+// A page puts <div id="top" data-tab="slots|sync|labels|spool-labels|tags|rfid|orca|measure"></div> where the header goes and loads this file.
 (() => {
-  // In the Android app the RFID page takes the place of Tags, and OrcaSlicer is left out: it's for the computer.
+  // In the Android app the RFID page takes the place of Tags, and OrcaSlicer and Measure are left out: they're for the computer.
   const inApp = !!(window.Android && window.Android.rfid);
   const TABS = [["slots", "/", "Slots"], ["sync", "/link", "3DFP"], ["labels", "/labels", "Slot labels"],
     ["spool-labels", "/labels/spools", "Spool labels"],
-    ...(inApp ? [["rfid", "/rfid", "RFID"]] : [["tags", "/tags", "Tags"], ["orca", "/orca", "OrcaSlicer"]])];
+    ...(inApp ? [["rfid", "/rfid", "RFID"]] : [["tags", "/tags", "Tags"], ["orca", "/orca", "OrcaSlicer"], ["measure", "/measure", "Measure"]])];
   const css = `
 #top{margin:0 0 14px}
 #top .tb-bar{display:flex;align-items:center;justify-content:space-between;gap:10px}

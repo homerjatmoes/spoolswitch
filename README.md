@@ -59,7 +59,7 @@ in, which stays signed in for 180 days after its last use. Sign in over HTTPS, n
 
 <sub>Screenshots from the app running against its test data (`python -m tests.devserver`).</sub>
 
-- Every page has the same header: tabs for **Slots** (switching), **3DFP sync**, **Slot labels**, **Spool labels** and **Tags**, the app
+- Every page has the same header: tabs for **Slots** (switching), **3DFP sync**, **Slot labels**, **Spool labels**, **Tags**, **OrcaSlicer** and **Measure**, the app
   version, and, with a 3DFP key set, this month's API requests left (see below).
 - On a phone, use "Add to Home Screen" to get the SpoolSwitch icon and a full-screen app.
 - Scan the slot label (or tap the slot), then scan the spool (Spoolman QR `web+spoolman:s-<id>`, or its 3DFP label) or pick it from the list. Order doesn't matter; it applies as soon as both are known and offers Undo.
@@ -142,6 +142,25 @@ How it treats a tag:
 - **Get it:** GitHub builds it (`.github/workflows/android.yml`) on every push that touches `android/`, and publishes the APK from `main` as the
   `android-latest` release. Open the repo's Releases page on the phone and download `SpoolSwitch-Tag-Writer_<version>.apk`. Each build is signed with
   a new debug key, so **uninstall the old version first**, then enter your SpoolSwitch address again. Update SpoolSwitch itself before the app.
+
+## Measuring color and TD
+
+The **Measure** tab reads a BIQU AJAX TD1S and saves the filament's TD (transmission distance, for HueForge) and color in Spoolman.
+
+1. Plug the sensor into the computer, open SpoolSwitch through its `https://` address in Chromium, Chrome or Firefox 151 or newer, and press **Connect sensor**. The browser
+   asks once; after that the page connects by itself. The server doesn't need the sensor.
+2. Push the filament in. Each reading is listed; with several, the median counts. Without the sensor, type the values.
+3. Pick the filament and save. TD goes in the filament field `td` (the one the 3DFP import made, or a new one), the date in `td_measured`. The color is written only
+   when ticked, because labels, RFID tags and OrcaSlicer use it too. **Undo** puts the old values back.
+
+The TD1S is a USB serial device (`e4b2:0045`, `/dev/ttyACM0`), not a keyboard. Linux doesn't let normal users open those at first. Once per computer:
+
+```
+echo 'SUBSYSTEM=="tty", ATTRS{idVendor}=="e4b2", ATTRS{idProduct}=="0045", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-td1s.rules
+sudo udevadm control --reload
+```
+
+then unplug the sensor and plug it back in. A browser installed as a Flatpak may also need access to devices.
 
 ## 3DFP sync
 

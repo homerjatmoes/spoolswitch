@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1e2747">
+<title>SpoolSwitch · Measure</title>
+<link rel="icon" href="/static/icons/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<style>
+:root{--bg:#121829;--card:#1c2440;--line:#2d3961;--fg:#eef1f8;--dim:#93a0bf;--acc:#2dd4bf;--hot:#ff7f3f;--warn:#f5a524;--bad:#ff5d5d}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;max-width:980px;background:linear-gradient(160deg,#212d4f,#121829 340px) no-repeat,var(--bg);color:var(--fg);font:16px/1.35 system-ui,sans-serif;padding:12px max(12px,env(safe-area-inset-right)) 40px}
+button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#0e1424;font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+input[type=search],input[type=text]{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 11px;min-width:0}
+h2{font-size:17px;margin:0 0 10px}
+.hint{color:var(--dim);font-size:14px;margin:0 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--dim);flex:none}.dot.on{background:var(--acc)}.dot.bad{background:var(--warn)}
+.row .grow{flex:1;min-width:180px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;align-items:start}
+.sw{width:26px;height:26px;border-radius:6px;border:1px solid var(--line);flex:none}
+.big{display:flex;gap:14px;align-items:center;margin-bottom:12px}
+.big .sw{width:84px;height:84px;border-radius:12px}
+.big b{display:block;font-size:28px;line-height:1.2}.big span{color:var(--dim);font-size:14px}
+.r{display:flex;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--line);font-size:15px}
+.r span:nth-child(2){flex:1}.r button{padding:4px 10px;font-size:14px}
+.type{border-top:1px solid var(--line);padding-top:12px;margin-top:6px}.type input{width:110px}
+.f{display:flex;gap:10px;align-items:center;width:100%;text-align:left;background:transparent;border:0;border-top:1px solid var(--line);border-radius:0;padding:9px 4px}
+.f:hover{background:#ffffff0a}.f b{font-weight:500;display:block}.f small{color:var(--dim)}.f>span:nth-child(2){flex:1;min-width:0}
+#list{max-height:430px;overflow-y:auto;margin-top:10px}
+.cmp{display:grid;grid-template-columns:auto 1fr 1fr;gap:10px 14px;align-items:center;margin:14px 0}
+.cmp small{color:var(--dim)}.cmp div{display:flex;gap:8px;align-items:center}
+.cmp label{display:flex;gap:8px;align-items:center;font-weight:600}.cmp input{width:18px;height:18px;accent-color:var(--acc)}
+.msg{padding:11px 14px;border-radius:10px;border:1px solid var(--acc);background:#0f4f46;margin-bottom:12px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+.msg.bad{background:#5a2a0f;border-color:var(--hot)}
+.help{font-size:14px;margin-top:12px;border-top:1px solid var(--line);padding-top:12px}.help p{margin:0 0 8px}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;overflow:auto;font:13px/1.45 ui-monospace,monospace;margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}
+details{color:var(--dim);font-size:14px}details pre{max-height:180px;margin-top:8px}
+</style>
+</head>
+<body>
+<div id="top" data-tab="measure"></div><script src="/static/nav.js?v=2"></script>
+<script src="/static/td1s.js?v=2"></script>
+<div id="msg" class="msg" role="status" hidden><span></span><button id="undo" hidden>Undo</button></div>
+
+<div class="card">
+  <div class="row"><span class="dot" id="dot"></span><span class="grow" id="state">TD1S sensor not connected.</span>
+    <button class="pri" id="connect">Connect sensor</button><button id="stop" hidden>Disconnect</button></div>
+  <div class="help" id="noserial" hidden></div>
+  <div class="help" id="nofind" hidden><p>Not in the browser's list? Unplug the sensor, plug it back in and press Connect again, or
+    <button id="any">show every serial device</button></p></div>
+  <div class="help" id="denied" hidden><p>Linux keeps serial devices closed to normal users at first, or another program has the sensor open. To allow it, run this once in a
+    terminal, then unplug the sensor, plug it back in and press Connect:</p>
+    <pre id="rule">echo 'SUBSYSTEM=="tty", ATTRS{idVendor}=="e4b2", ATTRS{idProduct}=="0045", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-td1s.rules
+sudo udevadm control --reload</pre><button id="copy">Copy</button></div>
+</div>
+
+<div class="cols">
+  <div class="card">
+    <h2>1. Measure</h2>
+    <div class="big"><span class="sw" id="bigSw"></span><div><b id="bigTd">No reading</b><span id="bigNote">Measure the same filament two or three times. The middle value counts.</span></div></div>
+    <div id="readings"></div>
+    <form class="row type" id="typed"><input type="text" id="tTd" inputmode="decimal" placeholder="TD, mm" aria-label="TD in mm">
+      <input type="text" id="tHex" placeholder="66704E" aria-label="Color as six hex digits" maxlength="7"><button>Add by hand</button></form>
+  </div>
+  <div class="card">
+    <h2>2. Pick the filament and save</h2>
+    <div id="picker"><div class="row"><input class="grow" type="search" id="q" placeholder="Search brand, type, color, #spool" aria-label="Search filaments">
+      <label class="row"><input type="checkbox" id="todo"> Not measured</label></div><div id="list"><p class="hint">Loading…</p></div></div>
+    <div id="chosen" hidden></div>
+  </div>
+</div>
+<details><summary>What the sensor sends</summary><pre id="raw">Nothing yet.</pre></details>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function api(path, body) {
+  const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {cache: 'no-store'});
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j && (typeof j.detail === 'string' ? j.detail : j.error)) || r.statusText);
+  return j;
+}
+let readings = [], rows = [], picked = null, undo = null, raw = [], busy = false;
+let useTd = true, useColor = false;
+const bg = c => !c.length ? '#0000' : c.length === 1 ? c[0] : `linear-gradient(90deg,${c.map((x, i) => `${x} ${i * 100 / c.length}% ${(i + 1) * 100 / c.length}%`).join(',')})`;
+const sw = c => `<span class="sw" style="background:${esc(bg(c))}"></span>`;
+const td = v => v == null ? 'none' : `${v} mm`;
+function say(text, bad, back) { $('#msg').hidden = !text; $('#msg').className = 'msg' + (bad ? ' bad' : ''); $('#msg span').textContent = text; undo = back || null; $('#undo').hidden = !undo; }
+
+// ---- the sensor ----
+const on = {
+  state(text, connected, why) {
+    $('#state').textContent = text; $('#dot').className = 'dot' + (connected ? ' on' : why ? ' bad' : '');
+    $('#connect').hidden = connected; $('#stop').hidden = !connected; $('#denied').hidden = why !== 'open'; if (connected) $('#nofind').hidden = true;
+  },
+  line(l) { raw = [...raw, l].slice(-60); $('#raw').textContent = raw.join('\n'); },
+  reading(r) { readings.push(r); $('#state').textContent = 'Reading received. Take the filament out and measure again, or save.'; render(); },
+};
+async function connect(filters) {
+  let port;
+  try { port = await navigator.serial.requestPort(filters ? {filters} : {}); }
+  catch (e) { $('#nofind').hidden = false; return; }         // closed without choosing, or nothing to choose
+  TD1S.open(port, on);
+}
+const isSensor = p => { const i = p.getInfo(); return i.usbVendorId === TD1S.USB.usbVendorId && i.usbProductId === TD1S.USB.usbProductId; };
+if ('serial' in navigator) {
+  $('#connect').onclick = () => connect([TD1S.USB]);
+  $('#any').onclick = () => connect();
+  $('#stop').onclick = () => TD1S.close();
+  // Allowed before: connect by itself, now and whenever it's plugged in.
+  navigator.serial.getPorts().then(ps => { const p = ps.find(isSensor); if (p) TD1S.open(p, on); });
+  navigator.serial.addEventListener('connect', e => { if (e.target.getInfo && isSensor(e.target)) TD1S.open(e.target, on); });
+} else {
+  $('#connect').hidden = true; $('#noserial').hidden = false;
+  $('#noserial').textContent = !window.isSecureContext ? 'Browsers only allow USB sensors on a secure page: open SpoolSwitch through its https:// address. You can also type the values below.'
+    : 'This browser can\'t read the sensor. Use Chromium, Chrome or Firefox 151 or newer on the computer it\'s plugged into, or type the values below.';
+}
+$('#copy').onclick = async () => { try { await navigator.clipboard.writeText($('#rule').textContent); $('#copy').textContent = 'Copied'; } catch (e) { getSelection().selectAllChildren($('#rule')); } };
+
+// ---- the readings ----
+$('#typed').onsubmit = e => { e.preventDefault();
+  const t = $('#tTd').value.trim().replace(',', '.'), c = $('#tHex').value.trim().replace(/^#/, '').toUpperCase();
+  if (!/^\d+(\.\d+)?$/.test(t) || !(+t > 0)) return say('Type the TD as a number, like 3.7.', true);
+  if (!/^[0-9A-F]{6}$/.test(c)) return say('Type the color as six hex digits, like 66704E.', true);
+  say(''); $('#tTd').value = $('#tHex').value = ''; readings.push({td: +t, color: c}); render(); };
+$('#readings').onclick = e => { const b = e.target.closest('button'); if (!b) return; b.dataset.i ? readings.splice(+b.dataset.i, 1) : readings = []; render(); };
+
+// ---- the filament ----
+function drawList() {
+  const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const list = rows.filter(r => words.every(w => r.find.includes(w)) && (!$('#todo').checked || !r.measured));
+  $('#list').innerHTML = list.slice(0, 60).map(r => `<button class="f" data-id="${r.id}">${sw(r.colors)}<span><b>${esc(r.label)}</b><small>${r.spools.map(i => '#' + i).join(', ')}</small></span><small>TD ${td(r.td)}</small></button>`).join('')
+    + (list.length > 60 ? `<p class="hint">${list.length - 60} more: search to narrow it down.</p>` : '') || '<p class="hint">No filament matches.</p>';
+}
+function render() {
+  const m = TD1S.middle(readings), n = readings.length, r = picked;
+  $('#bigSw').style.background = m ? '#' + m.color : ''; $('#bigTd').textContent = m ? `TD ${m.td} mm` : 'No reading';
+  $('#bigNote').textContent = m ? `#${m.color}, ${n === 1 ? 'one reading' : `middle of ${n} readings`}` : 'Measure the same filament two or three times. The middle value counts.';
+  $('#readings').innerHTML = readings.map((x, i) => `<div class="r">${sw(['#' + x.color])}<span>TD ${x.td} mm, #${x.color}</span><button data-i="${i}" aria-label="Remove reading ${i + 1}">Remove</button></div>`).join('')
+    + (n > 1 ? '<div class="r"><span></span><span></span><button>Remove all</button></div>' : '');
+  $('#picker').hidden = !!r; $('#chosen').hidden = !r;
+  if (!r) return;
+  const multi = r.colors.length > 1;
+  $('#chosen').innerHTML = `<div class="row">${sw(r.colors)}<b class="grow">${esc(r.label)}</b><button id="other">Change</button></div>
+    <div class="cmp"><span></span><small>In Spoolman</small><small>Measured</small>
+      <label><input type="checkbox" id="useTd"${useTd ? ' checked' : ''}> TD</label><div>${td(r.td)}</div><div>${m ? td(m.td) : '...'}</div>
+      <label><input type="checkbox" id="useColor"${useColor && !multi ? ' checked' : ''}${multi ? ' disabled' : ''}> Color</label><div>${r.colors.length ? sw(r.colors) + (multi ? 'several' : esc(r.colors[0])) : 'none'}</div><div>${m ? sw(['#' + m.color]) + '#' + m.color : '...'}</div></div>
+    <p class="hint">${multi ? 'This filament has several colors, so only the TD can be saved.' : `Color is shared by ${r.spools.length > 1 ? `spools ${r.spools.map(i => '#' + i).join(', ')}` : `spool #${r.spools[0]}`}, labels, new RFID tags and OrcaSlicer. Tick it only if the measured one looks right.`}</p>
+    <button class="pri" id="save"${m && !busy && (useTd || useColor && !multi) ? '' : ' disabled'}>Save to Spoolman</button>`;
+}
+$('#q').oninput = $('#todo').onchange = drawList;
+$('#list').onclick = e => { const b = e.target.closest('[data-id]'); if (!b) return; picked = rows.find(r => r.id === +b.dataset.id); useTd = true; useColor = !picked.colors.length; render(); };
+$('#chosen').onchange = e => { if (e.target.id === 'useTd') useTd = e.target.checked; if (e.target.id === 'useColor') useColor = e.target.checked; render(); };
+$('#chosen').onclick = async e => {
+  if (e.target.id === 'other') { picked = null; render(); return; }
+  if (e.target.id !== 'save' || busy) return;
+  const m = TD1S.middle(readings), r = picked, body = {id: r.id};
+  if (useTd) body.td = m.td;
+  if (useColor && r.colors.length < 2) body.color = m.color;
+  busy = true; render();
+  try {
+    const {before} = await api('/api/measure', body);
+    readings = []; picked = null;
+    say(`Saved for ${r.label}: ${[body.td != null && `TD ${body.td} mm`, body.color && `color #${body.color}`].filter(Boolean).join(', ')}.`, false, {id: r.id, ...before});
+    await load().catch(() => {});
+  } catch (err) { say('Not finished: ' + err.message, true, undo); }
+  busy = false; render();
+};
+$('#undo').onclick = async () => { const back = undo; $('#undo').hidden = true;
+  try { await api('/api/measure', back); say('Undone. Spoolman has the old values again.'); await load(); } catch (e) { say('Not undone: ' + e.message, true, back); } };
+async function load() {
+  rows = (await api('/api/measure')).filaments.map(r => ({...r, find: `${r.label} ${r.spools.map(i => '#' + i).join(' ')} ${r.colors.join(' ')}`.toLowerCase()}));
+  drawList();
+}
+render(); load().catch(e => { $('#list').innerHTML = ''; say('Could not load: ' + e.message, true); });
+</script>
+</body>
+</html>

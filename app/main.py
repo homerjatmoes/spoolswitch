@@ -19,6 +19,7 @@ from . import __version__, creality_tags, labels, qidi_tags, spool_labels, stock
 from .auth import COOKIE, KEEP, Auth, AuthError, is_open
 from .colors import Colors
 from .config import Settings, load_settings
+from .measure import Measure
 from .slots import SlotMap, build_assignments, parse_scan
 from .spoolman import Spoolman, extra_value, summarize
 from .spoolman import color_direction, error_text, lacks_price, spool_colors, spool_label
@@ -63,6 +64,13 @@ class StockItem(BaseModel):
     id: int
     profiles: dict[str, str | None] = {}
     settings: dict[str, int | float | bool | None] = {}
+
+
+class Measured(BaseModel):
+    id: int                        # the filament
+    td: float | None = None        # only what is sent gets written; null empties it
+    color: str | None = None
+    measured: str | None = None
 
 
 class TagWritten(BaseModel):
@@ -129,7 +137,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         temps = Temps(sm, sync, settings.data_dir)
         colors = Colors(sm, sync, settings.data_dir)
         logos = spool_labels.Logos(client, settings.data_dir / "logos")
-        state.update(temps=temps, colors=colors, stock=stock.Stock(sm, settings.data_dir), logos=logos, client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
+        state.update(measure=Measure(sm), temps=temps, colors=colors, stock=stock.Stock(sm, settings.data_dir), logos=logos, client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
         tasks = []
         if settings.watcher_enabled:
             tasks += [asyncio.create_task(watcher.run()), asyncio.create_task(sync.run())]
@@ -944,6 +952,30 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     async def api_rfid_formatted(body: TagUid):
         await _set_uid(_uid(body.uid), None)
         return {"ok": True}
+
+    # ---- Measured color and TD (the page reads the sensor; this only saves) ----------------
+    @app.get("/measure")
+    async def measure_page():
+        return _page("measure.html")
+
+    @app.get("/api/measure")
+    async def api_measure():
+        try:
+            return {"filaments": await state["measure"].rows()}
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman unreachable: {exc}")
+
+    @app.post("/api/measure", dependencies=[Depends(_json_only)])
+    async def api_measure_save(body: Measured):
+        values = body.model_dump(exclude_unset=True)
+        try:
+            return {"before": await state["measure"].save(values.pop("id"), values)}
+        except LookupError as exc:
+            raise HTTPException(404, str(exc))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman: {error_text(exc)}")
 
     # ---- UI -----------------------------------------------------------------------
     @app.get("/favicon.ico")
