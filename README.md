@@ -152,7 +152,7 @@ The **Measure** tab reads a BIQU AJAX TD1S and saves the filament's TD (transmis
 2. Push the filament in. Each reading is listed; with several, the median counts. Without the sensor, type the values.
 3. Pick the filament and save. TD goes in the filament field `td` (the one the 3DFP import made, or a new one), the date in `td_measured`. The color is written only
    when ticked, because labels, RFID tags and OrcaSlicer use it too, and the sensor can be well off: an olive
-   that prints as about #66704E read as #243539. **Undo** puts the old values back.
+   that prints as about #66704E read as #243539, and a pink one as #FFFFFF. **Undo** puts the old values back.
 
 The TD1S is a USB serial device (`e4b2:0045`, `/dev/ttyACM0`), not a keyboard. Linux doesn't let normal users open those at first. Once per computer:
 
