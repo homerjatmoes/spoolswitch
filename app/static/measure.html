@@ -152,11 +152,11 @@ function render() {
     <div class="cmp"><span></span><small>In Spoolman</small><small>Measured</small>
       <label><input type="checkbox" id="useTd"${useTd ? ' checked' : ''}> TD</label><div>${td(r.td)}</div><div>${m ? td(m.td) : '...'}</div>
       <label><input type="checkbox" id="useColor"${useColor && !multi ? ' checked' : ''}${multi ? ' disabled' : ''}> Color</label><div>${r.colors.length ? sw(r.colors) + (multi ? 'several' : esc(r.colors[0])) : 'none'}</div><div>${m ? sw(['#' + m.color]) + '#' + m.color : '...'}</div></div>
-    <p class="hint">${multi ? 'This filament has several colors, so only the TD can be saved.' : `Color is shared by ${r.spools.length > 1 ? `spools ${r.spools.map(i => '#' + i).join(', ')}` : `spool #${r.spools[0]}`}, labels, new RFID tags and OrcaSlicer. Tick it only if the measured one looks right.`}</p>
+    <p class="hint">${multi ? 'This filament has several colors, so only the TD can be saved.' : `Color is shared by ${r.spools.length > 1 ? `spools ${r.spools.map(i => '#' + i).join(', ')}` : `spool #${r.spools[0]}`}, labels, new RFID tags and OrcaSlicer. The sensor can read dark filament much too dark, so tick it only if the measured color looks right.`}</p>
     <button class="pri" id="save"${m && !busy && (useTd || useColor && !multi) ? '' : ' disabled'}>Save to Spoolman</button>`;
 }
 $('#q').oninput = $('#todo').onchange = drawList;
-$('#list').onclick = e => { const b = e.target.closest('[data-id]'); if (!b) return; picked = rows.find(r => r.id === +b.dataset.id); useTd = true; useColor = !picked.colors.length; render(); };
+$('#list').onclick = e => { const b = e.target.closest('[data-id]'); if (!b) return; picked = rows.find(r => r.id === +b.dataset.id); useTd = true; useColor = false; render(); };
 $('#chosen').onchange = e => { if (e.target.id === 'useTd') useTd = e.target.checked; if (e.target.id === 'useColor') useColor = e.target.checked; render(); };
 $('#chosen').onclick = async e => {
   if (e.target.id === 'other') { picked = null; render(); return; }
