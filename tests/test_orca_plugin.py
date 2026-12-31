@@ -149,11 +149,29 @@ def test_keep_pctg_in_file_names(tmp_path):
     assert json.loads(new)["filename_format"] == ("{plate_name}_{if filament_preset[initial_tool]=~/.*PCTG.*/}PCTG{else}"
                                                   "{filament_type[initial_tool]}{endif}_{print_time}.gcode")
     assert new.replace(sp.PCTG_IN_NAME, sp.TYPE_IN_NAME) == old                          # nothing else changed
-    assert (process / "A.info").read_text() == info.replace("sync_info = ", "sync_info = update").replace("1766900000", "1766900001")
+    assert (process / "A.info").read_text() == info.replace("sync_info = ", "sync_info = update")      # the cloud version stays
     assert (process / "base" / "B.info").read_text() == info.replace("X9", "")
     backup, = (tmp_path / "spoolswitch_backups").iterdir()
     assert (backup / "process" / "A.json").read_text(encoding="utf-8") == old and (backup / "process" / "A.info").read_text() == info
     assert sp.fix_file_names(tmp_path) == ([], 2, 1) and not list(tmp_path.rglob("*.tmp"))
+
+
+def test_sync_conflicts_left_by_0_4_4_are_repaired(tmp_path):
+    info = "sync_info = {}\nuser_id = 1\nsetting_id = X9\nbase_id = B\nupdated_time = {}\n"
+    was = tmp_path / "spoolswitch_backups" / "20261228-160000" / "process"
+    (was / "base").mkdir(parents=True)
+    (tmp_path / "process" / "base").mkdir(parents=True)
+    now = {"held": ("", 101), "pulled": ("update", 101), "pushed": ("", 170), "base/root": ("", 101)}
+    for name, (sync, at) in now.items():
+        (was / f"{name}.info").write_text(info.format("", 100))
+        (tmp_path / "process" / f"{name}.info").write_text(info.format(sync, at))
+    (was / "deleted.info").write_text(info.format("", 100))
+    assert sorted(sp.fix_conflicts(tmp_path)) == ["held", "pulled", "root"]
+    read = lambda name: (tmp_path / "process" / f"{name}.info").read_text()
+    assert read("held") == read("pulled") == read("base/root") == info.format("update", 100)
+    assert read("pushed") == info.format("", 170) and not (tmp_path / "process" / "deleted.info").exists()
+    assert sp.fix_conflicts(tmp_path) == []
+    assert sp.undo_bump(info.format("", 101).replace("X9", "Y1"), info.format("", 100)) == info.format("", 101).replace("X9", "Y1")
 
 
 def test_file_name_has_the_version():

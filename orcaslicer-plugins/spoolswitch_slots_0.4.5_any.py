@@ -6,7 +6,7 @@
 # name = "SpoolSwitch Slots"
 # description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
 # author = "homerjatmoes"
-# version = "0.4.4"
+# version = "0.4.5"
 # ///
 """SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
 
@@ -244,7 +244,7 @@ def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
         if old.name not in keep:
             old.unlink()
     with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.4"}, handle, indent=2)
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.5"}, handle, indent=2)
     return target
 
 
@@ -260,20 +260,56 @@ def keep_pctg(preset: str) -> str:
     return re.sub(r'"filename_format"\s*:\s*"(?:[^"\\]|\\.)*"', fix, preset)
 
 
+def info_value(info: str, key: str) -> str:
+    return (re.search(rf"(?m)^{key}[ \t]*=[ \t]*(.*?)[ \t]*$", info) or [None, ""])[1]
+
+
 def mark_for_sync(info: str) -> str:
-    """A preset's .info text, marked as a save in OrcaSlicer would, so the signed-in account gets the change instead of
-    putting the old one back. A preset that was never uploaded, or has a sync waiting, is left alone."""
-    value = lambda key: (re.search(rf"(?m)^{key}[ \t]*=[ \t]*(.*?)[ \t]*$", info) or [None, ""])[1]
-    if value("setting_id") in ("", "null") or value("sync_info"):
+    """A preset's .info text, marked as a save in OrcaSlicer would. updated_time stays: it names the cloud version the
+    preset came from, and any other value makes the cloud refuse the upload as a conflict. A preset that was never
+    uploaded, or has a sync waiting, is left alone."""
+    if info_value(info, "setting_id") in ("", "null") or info_value(info, "sync_info"):
         return info
-    info = re.sub(r"(?m)^sync_info[ \t]*=.*$", "sync_info = update", info)
-    return re.sub(r"(?m)^(updated_time[ \t]*=[ \t]*)(\d+)", lambda m: m[1] + str(int(m[2]) + 1), info)
+    return re.sub(r"(?m)^sync_info[ \t]*=.*$", "sync_info = update", info)
+
+
+def undo_bump(info: str, before: str) -> str:
+    """Plugin 0.4.4 added 1 to updated_time, so OrcaSlicer reported a sync conflict at every start. This puts back the
+    time from `before`, the .info saved ahead of that change. A preset synced since then has another time: left alone."""
+    old, now = info_value(before, "updated_time"), info_value(info, "updated_time")
+    if not (old.isdigit() and now.isdigit() and int(now) == int(old) + 1) or info_value(info, "setting_id") != info_value(before, "setting_id"):
+        return info
+    info = re.sub(r"(?m)^updated_time[ \t]*=.*$", f"updated_time = {old}", info)
+    return re.sub(r"(?m)^sync_info[ \t]*=.*$", "sync_info = update", info)
 
 
 def _replace(file: Path, text: str) -> None:
     temp = file.with_name(file.name + ".tmp")
     temp.write_bytes(text.encode("utf-8"))
     os.replace(temp, file)
+
+
+def _back_up(file: Path, user: Path, backup: Path) -> None:
+    copy = backup / file.relative_to(user)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(file.read_bytes())
+
+
+def fix_conflicts(user: Path) -> list[str]:
+    """Runs undo_bump on every preset 0.4.4 changed in one account's folder. Returns the names repaired."""
+    fixed, backups = [], user / "spoolswitch_backups"
+    target = backups / (time.strftime("%Y%m%d-%H%M%S") + "-sync")
+    for before in sorted(backups.glob("*/process/**/*.info")):
+        info = user / before.relative_to(backups / before.relative_to(backups).parts[0])
+        if not info.is_file():
+            continue
+        old = info.read_bytes().decode("utf-8")
+        new = undo_bump(old, before.read_bytes().decode("utf-8"))
+        if new != old:
+            _back_up(info, user, target)
+            _replace(info, new)
+            fixed.append(info.stem)
+    return fixed
 
 
 def fix_file_names(user: Path) -> tuple[list[str], int, int]:
@@ -290,9 +326,7 @@ def fix_file_names(user: Path) -> tuple[list[str], int, int]:
         info = file.with_suffix(".info")
         for f in (file, info):
             if f.is_file():
-                copy = backup / f.relative_to(user)
-                copy.parent.mkdir(parents=True, exist_ok=True)
-                copy.write_bytes(f.read_bytes())
+                _back_up(f, user, backup)
         _replace(file, new)
         if info.is_file():
             _replace(info, mark_for_sync(info.read_bytes().decode("utf-8")))
@@ -450,16 +484,20 @@ def run_file_names() -> str:
         raise RuntimeError("Could not find OrcaSlicer's data folder")
     folder = (_snap or take_snapshot() or {}).get("folder")
     folders = [root / "user" / folder] if folder else [d for d in sorted((root / "user").iterdir()) if d.is_dir()]
-    changed, right, others = [], 0, 0
+    changed, right, others, fixed = [], 0, 0, []
     for user in folders:
+        fixed += fix_conflicts(user)
         c, r, o = fix_file_names(user)
         changed, right, others = changed + c, right + r, others + o
-    if not changed and not right:
+    repaired = f"Repaired the cloud sync of {len(fixed)} preset(s): {', '.join(fixed)}. " if fixed else ""
+    if not changed and not right and not fixed:
         return f"No process preset of yours has {TYPE_IN_NAME} in its Filename format, so nothing was changed."
     counts = (f" Already done: {right}." if right else "") + (f" Left alone, no filament type in the name: {others}." if others else "")
-    if not changed:
+    if not changed and not fixed:
         return "Nothing to change." + counts
-    return (f"Changed {len(changed)} process preset(s): {', '.join(changed)}.{counts} Now restart OrcaSlicer, before saving any preset. "
+    if not changed:
+        return repaired + "Now restart OrcaSlicer, before saving any preset or pressing Pull."
+    return (f"{repaired}Changed {len(changed)} process preset(s): {', '.join(changed)}.{counts} Now restart OrcaSlicer, before saving any preset or pressing Pull. "
             "The old files are in the spoolswitch_backups folder next to your presets.")
 
 

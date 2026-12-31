@@ -249,7 +249,7 @@ Limits: the plate must already have as many filament slots as the printer (OrcaS
 
 A QIDI only prints from a slot whose type equals the one in the file, and it knows no PCTG. So a PCTG spool in a QIDI slot gets a preset with type PETG and
 PCTG in its name; the rest of the settings stay PCTG's (plugin v0.4.3). To keep PCTG in the file name, run **Plugins > Run > SpoolSwitch Slots: Keep PCTG in
-file names** once per computer and restart OrcaSlicer (plugin v0.4.4). In your own process presets it replaces `{filament_type[initial_tool]}` in the Filename format
+file names** once per computer and restart OrcaSlicer (plugin v0.4.5; v0.4.4 made every changed preset show a cloud sync conflict, which running this in v0.4.5 repairs). In your own process presets it replaces `{filament_type[initial_tool]}` in the Filename format
 with the line below, and keeps the old files in `spoolswitch_backups` in OrcaSlicer's user folder. Run it again after making a preset from a stock one.
 `{if filament_preset[initial_tool]=~/.*PCTG.*/}PCTG{else}{filament_type[initial_tool]}{endif}`
 
