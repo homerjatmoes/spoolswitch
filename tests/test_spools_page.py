@@ -110,3 +110,27 @@ def test_scanning_an_archived_spool_says_so(client, world, tdfp):
         r = client.post("/api/resolve", json={"text": text}).json()
         assert r["kind"] == "unknown" and r["archived_id"] == 1 and "archived" in r["error"]
     assert "isn't in Spoolman" in client.post("/api/resolve", json={"text": "web+spoolman:s-99"}).json()["error"]
+
+
+def test_edit_temperatures_and_weight(client, world, tdfp):
+    link_all(client)
+    for i, s in world.spools.items():
+        s["filament"]["id"] = 10 if i in (1, 5) else 20 + i             # 1 and 5: two spools of one filament
+    world.spools[5]["filament"] = world.spools[1]["filament"]
+    missing = {m["id"]: m for m in client.get("/api/temps").json()["missing"]}
+    assert missing[10]["spool"] == 5 and missing[10]["lacks"] == ["nozzle", "bed"]
+    edit = lambda **b: post(client, "/api/spools/1/edit", b)
+    assert edit(nozzle=[250, 230], bed=[70, 70], weight=612).json() == {"ok": True, "tdfp": "612 g in 3DFP", "note": ""}
+    rows = {s["id"]: s for s in client.get("/api/rfid").json()["spools"]}
+    assert (rows[1]["nozzle"], rows[1]["bed"], rows[1]["remaining"]) == ("230-250°C", "70°C", 612)
+    assert rows[5]["nozzle"] == "230-250°C" and rows[5]["remaining"] == 800 and rows[1]["same_filament"] == 1 and rows[2]["same_filament"] == 0
+    assert tdfp.spools["AAA111"]["remaining_grams"] == 612
+    client.post("/api/sync/poll")
+    assert world.spools[1]["remaining_weight"] == 612
+    assert 10 not in {m["id"] for m in client.get("/api/temps").json()["missing"]}
+    assert edit(bed=None).status_code == 200                             # empties the bed only
+    row = next(s for s in client.get("/api/rfid").json()["spools"] if s["id"] == 1)
+    assert row["bed"] == "" and row["nozzle"] == "230-250°C"
+    for bad in ({"nozzle": [20, 250]}, {"nozzle": [210]}, {"bed": [60, 900]}, {"weight": -1}, {"weight": None}):
+        assert edit(**bad).status_code == 400
+    assert post(client, "/api/spools/6/edit", {"weight": 5}).status_code == 404

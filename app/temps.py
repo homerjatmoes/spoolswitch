@@ -58,8 +58,9 @@ class Temps:
             lacks = [k for k in FIELDS if not extra_value(f, k) and not f.get(SETTINGS[k])]
             if not lacks:
                 continue
-            item = found.setdefault(f["id"], {"id": f["id"], "label": spool_label(s), "lacks": lacks, "filament": f,
+            item = found.setdefault(f["id"], {"id": f["id"], "spool": s["id"], "label": spool_label(s), "lacks": lacks, "filament": f,
                                               "own": extra_value(f, "spooldb_filament_id"), "linked": set()})
+            item["spool"] = max(item["spool"], s["id"])          # the newest one is the one to edit
             t = self.sync.db.cache_get(codes[s["id"]]) if s["id"] in codes else None
             if t and t.get("filament_id"):
                 item["linked"].add(str(t["filament_id"]))
@@ -72,8 +73,8 @@ class Temps:
 
     async def status(self) -> dict:
         cache = self.sync.db.get(CACHE) or {}
-        fill, left, todo = [], [], set()
-        for i in await self._missing():
+        fill, left, todo, missing = [], [], set(), await self._missing()
+        for i in missing:
             n = i["number"]
             if not n:
                 left.append({"id": i["id"], "label": i["label"], "why": i["why"]})
@@ -88,7 +89,16 @@ class Temps:
                     left.append({"id": i["id"], "label": i["label"], "why": "3DFP has no " + " or ".join(gone)
                                  if cache[n] else "not found on 3DFP"})
         return {"enabled": self.sync.enabled, "running": self.running, "done": self.done, "total": self.total,
-                "error": self.error, "to_look_up": len(todo), "fill": fill, "left": left}
+                "error": self.error, "to_look_up": len(todo), "fill": fill, "left": left,
+                "missing": [{"id": i["id"], "label": i["label"], "spool": i["spool"],
+                             "lacks": [FIELDS[k][0].split()[0].lower() for k in i["lacks"]]} for i in missing]}
+
+    async def set_by_hand(self, filament_id: int, new: dict[str, list[int] | None]) -> None:
+        """Ranges typed on the Spools page, over what was there. None empties one."""
+        for n, (key, (name, *_)) in enumerate(FIELDS.items()):
+            if key in new:
+                await self.spoolman.ensure_range_field(key, name, "°C", 50 + n)
+        await self.spoolman.patch_filament(filament_id, {"extra": {k: json.dumps(v) if v else None for k, v in new.items()}})
 
     async def look_up(self) -> None:
         """Ask 3DFP about the filaments it hasn't been asked about, in the background: a minute per 55 or so."""

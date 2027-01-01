@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
@@ -41,6 +42,13 @@ class SwitchReq(BaseModel):
 
 class MoveReq(BaseModel):
     location: str
+
+
+class EditReq(BaseModel):
+    """Only what is sent gets written. A temperature is [from, to]; null empties it."""
+    nozzle: list[int] | None = None
+    bed: list[int] | None = None
+    weight: float | None = None
 
 
 class SlotReq(BaseModel):
@@ -512,6 +520,35 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             raise SwitchError("3DFP keeps Empty for used-up spools: use Archive instead")
         return await state["switcher"].move(spool_id, req.location)
 
+    @app.post("/api/spools/{spool_id}/edit", dependencies=[Depends(_json_only)])
+    async def api_spool_edit(spool_id: int, req: EditReq):
+        """Temperatures go on the filament, so on every spool of it; the weight left is the spool's own."""
+        spools, sent = await _spools(), req.model_fields_set
+        s = next((x for x in spools if x["id"] == spool_id), None)
+        if not s:
+            raise HTTPException(404, f"spool {spool_id} not found (archived?)")
+        new = {}
+        for key, name, low, high in (("nozzle", "Nozzle", 100, 500), ("bed", "Bed", 0, 200)):
+            if key in sent:
+                val = getattr(req, key)
+                if val is not None and (len(val) != 2 or not all(low <= v <= high for v in val)):
+                    raise HTTPException(400, f"{name}: use numbers from {low} to {high} °C")
+                new[key + "_temp"] = sorted(val) if val else None
+        if "weight" in sent and (req.weight is None or not 0 <= req.weight <= 10000):
+            raise HTTPException(400, "Weight left: use a number from 0 to 10000 g")
+        note = ""
+        try:
+            if new:
+                await state["temps"].set_by_hand(s["filament"]["id"], new)
+            if "weight" in sent:
+                s = {**s, **await state["sm"].patch(spool_id, {"remaining_weight": req.weight})}
+                if s.get("remaining_weight") is not None and abs(s["remaining_weight"] - req.weight) > 0.5:
+                    note = f"Spoolman keeps it at {s['remaining_weight']:.0f} g, the most this spool can hold"
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman: {error_text(exc)}")
+        tdfp = await state["sync"].spool_weighed(s, spools) if "weight" in sent and s.get("remaining_weight") is not None else ""
+        return {"ok": True, "tdfp": tdfp, "note": note}
+
     @app.post("/api/spools/{spool_id}/archive", dependencies=[Depends(_json_only)])
     async def api_spool_archive(spool_id: int):
         s, others = await state["switcher"].set_archived(spool_id, True)
@@ -940,6 +977,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         """Every active spool (or every archived one) with what its box shows, and what a QIDI and a Creality tag for it should hold."""
         spools = await (_archived() if archived else _spools())
         links = _link_codes(spools)
+        same = Counter((s.get("filament") or {}).get("id") for s in spools)
         rows = []
         for s in spools:
             t = state["sync"].db.cache_get(links[s["id"]]) if s["id"] in links else None
@@ -950,6 +988,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             qidi = qidi_tags.suggest(s, tdfp_color=(t or {}).get("color") or "")
             rows.append({**summarize(s), "brand": lb["brand"], "type": lb["material"], "name": lb["name"],
                          "code": links.get(s["id"]) or extra_value(s, settings.link_field) or "", "archived": archived,
+                         "same_filament": same[fid] - 1 if (fid := (s.get("filament") or {}).get("id")) else 0,
                          "nozzle": info.get("Nozzle", ""), "bed": info.get("Bed", ""), "printer": kind, "tags": _tags(s),
                          "qidi_written": _written(s), "qidi_state": qidi_tags.state(_written(s), qidi),
                          "creality_written": extra_value(s, creality_tags.EXTRA_KEY) or "",

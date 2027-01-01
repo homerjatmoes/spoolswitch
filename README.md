@@ -74,6 +74,7 @@ The **Spools** tab has everything for one spool in one place. Search the list (2
 (a slot's label opens the spool in it) or read a tag, and open a spool to:
 
 - print its label, in either size
+- correct its nozzle and bed temperatures (kept on the filament, so for every spool of it) and the weight left, which goes to 3DFP at once
 - read, write and format its QIDI or Creality tag (in the Android app; a computer gets the QIDI data to copy, or as `.mct`)
 - move it to a printer slot (tap it or scan its label), a shelf or a new location. Each change asks first and can be undone
 - **archive** it: archived in Spoolman and 0 g in 3DFP at once. **Show archived** lists those, to restore one with its weight

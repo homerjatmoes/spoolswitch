@@ -55,6 +55,7 @@ details summary small{font-weight:400;color:var(--dim)}
 .logos .lg .none{color:var(--warn);background:transparent;border:1px dashed var(--line)}
 .logos .lg button{padding:7px 12px}
 .bar{position:fixed;left:0;right:0;bottom:0;background:#1c2440f5;border-top:1px solid var(--line);padding:10px max(12px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap}
+.miss{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--line);margin-top:12px;padding-top:12px}.miss small{display:block;color:var(--dim)}.miss .btn{flex:none}
 </style>
 </head>
 <body>
@@ -63,8 +64,8 @@ details summary small{font-weight:400;color:var(--dim)}
 The QR code is read by SpoolSwitch and by Spoolman. 3DFP labels already on spools keep working.</p>
 
 <details class="card" id="temps" hidden><summary>Missing temperatures <small id="tSum"></small></summary>
-  <p class="hint" style="margin-top:8px">Looks up each filament's nozzle and bed temperatures on 3DFP by its own 3DFP number. Nothing is written
-  to Spoolman until you press the button for it, and temperatures already there are kept.</p>
+  <p class="hint" style="margin-top:8px">Look these up on 3DFP, or type them in yourself with <b>Edit Spool</b>. Nothing is written to Spoolman
+  until you press a button for it, and a lookup keeps temperatures already there.</p>
   <div class="row"><button id="tLook"></button><button class="pri" id="tWrite"></button></div>
   <div class="msg" id="tMsg" role="status"></div>
   <div id="tFill"></div><div id="tLeft"></div>
@@ -183,7 +184,9 @@ function showTemps(t) {
   else if (!t.enabled && (t.to_look_up || t.left.length)) say('Needs TDFP_API_KEY in the .env file.', true);
   $('#tFill').innerHTML = rows('Ready to write', t.fill, i => [i.new.nozzle_temp && 'nozzle ' + deg(i.new.nozzle_temp),
     i.new.bed_temp && 'bed ' + deg(i.new.bed_temp)].filter(Boolean).join(', '));
-  $('#tLeft').innerHTML = rows('To enter by hand in Spoolman', t.left, i => i.why);
+  const why = Object.fromEntries(t.left.map(i => [i.id, i.why])), ready = new Set(t.fill.map(i => i.id));
+  $('#tLeft').innerHTML = t.missing.filter(i => why[i.id] || !ready.has(i.id)).map(i => `<div class="miss"><span><b>${esc(i.label)}</b>
+    <small>#${i.spool} · no ${i.lacks.join(' or ')} temperature${why[i.id] ? ' · ' + esc(why[i.id]) : ''}</small></span><a class="btn pri" href="/spools?id=${i.spool}&edit=1">Edit Spool</a></div>`).join('');
   if (t.running) timer = setTimeout(temps, 2000);
 }
 function say(text, bad) { $('#tMsg').textContent = text; $('#tMsg').className = 'msg' + (bad ? ' bad' : ''); }

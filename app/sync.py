@@ -711,6 +711,17 @@ class Sync:
         return "restored in 3DFP" if res and not any(error_text(r) for r in res) else \
             "3DFP didn't take all of it: check the spool there"
 
+    async def spool_weighed(self, s: dict, active: list[dict]) -> str:
+        """Its weight was typed in on the Spools page: 3DFP gets it now, not after the next print."""
+        code = self._code_of(s) if self.enabled and self.settings.tdfp_weight_push != "off" else None
+        if not code or not self.db.cache_get(code):
+            return ""
+        if self._shared(s, active, code):
+            return "3DFP left alone: another spool has the same 3DFP number"
+        grams = max(0, min(10000, round(float(s["remaining_weight"]))))
+        res = await self._patch([{"short_code": code, "remaining_grams": grams}], "weight from the Spools page")
+        return f"{grams} g in 3DFP" if res and not error_text(res[0]) else "3DFP didn't take the weight; the daily update tries again"
+
     async def delete_in_3dfp(self, s: dict, others: list[dict]) -> str:
         """Before the spool is deleted in Spoolman. Raises when 3DFP refuses, so neither side loses it alone."""
         code = self._code_of(s)

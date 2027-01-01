@@ -15,7 +15,9 @@ const full = (() => {
     const left = document.createElement('div'), right = document.createElement('div'), to = document.querySelector('#one .to');
     const label = wrap('Label', div('lab')), tag = wrap('RFID tag', to, div('pc')), place = wrap('Location', div('slotScan'), div('where')), end = wrap('Used up or a mistake?', div('end'));
     label.id = 'pLabel'; tag.id = 'pTag'; place.id = 'pPlace'; end.id = 'pEnd'; end.firstChild.id = 'endT';
-    left.append(el('box'), label, tag); right.append(place, end);
+    const ed = document.createElement('details'); ed.id = 'pEd'; ed.className = 'panel';
+    ed.innerHTML = '<summary>Temperatures and weight<small id="edSum"></small></summary><form id="ed" novalidate></form>';
+    left.append(el('box'), ed, label, tag); right.append(place, end);
     el('other').textContent = '‹ Back to the list';
     el('one').prepend(el('other')); el('one').append(left, right);
     el('q').placeholder = 'Search brand, type, color, location, number';
@@ -67,6 +69,32 @@ const full = (() => {
       `<button data-size="${x}" aria-pressed="${x === size}">${x.replace('x', ' × ')} mm</button>`).join('')}</div></div>
       <div class="three"><a class="pri" href="${u('aml')}" download>AML</a><a href="${u('png')}&download=1" download>PNG</a><a href="${u('pdf')}&download=1" download>PDF</a></div>`;
   }
+  // ---- temperatures and weight. Open when the nozzle or bed is missing, or when Edit Spool led here.
+  const nums = text => (String(text).match(/\d+/g) || []).map(Number), pair = text => { const n = nums(text); return n.length ? [n[0], n[1] ?? n[0]] : ['', '']; };
+  let edKey = '', edId = null, edit = false;
+  function drawEdit(s) {
+    const key = JSON.stringify([s.id, s.nozzle, s.bed, s.remaining, s.same_filament]);
+    if (edId !== s.id) { el('pEd').open = edit || !s.nozzle || !s.bed; edit = false; }
+    if (key === edKey && edId === s.id) return;                              // what is being typed stays
+    edKey = key; edId = s.id;
+    el('edSum').textContent = [s.nozzle && s.nozzle.replace('°C', ' °C'), s.bed && s.bed.replace('°C', ' °C'), s.remaining != null && s.remaining + ' g'].filter(Boolean).join(' · ');
+    const box = (id, v, name) => `<input id="${id}" type="text" inputmode="numeric" maxlength="6" autocomplete="off" value="${v}" aria-label="${name}">`;
+    const range = (k, name, v) => `<div class="ed"><span>${name}</span><span>${box(k + '1', v[0], name + ' from')}<i>to</i>${box(k + '2', v[1], name + ' to')}</span><i>°C</i></div>`;
+    el('ed').innerHTML = range('edN', 'Nozzle', pair(s.nozzle)) + range('edB', 'Bed', pair(s.bed)) +
+      `<div class="ed"><span>Weight left</span>${box('edW', s.remaining ?? '', 'Weight left')}<i>g</i></div>
+      <p class="hint">${s.same_filament ? `Temperatures belong to the filament, so they also change for the ${s.same_filament} other spool${s.same_filament === 1 ? '' : 's'} of it. ` : ''}The weight is the filament left on this spool, without the empty spool.</p><button class="pri">Save</button>`;
+  }
+  async function save() {
+    const s = me(), body = {}, num = (id, name) => { const t = el(id).value.trim(); if (t && !/^\d+$/.test(t)) throw new Error(`${name}: use whole numbers`); return t === '' ? null : +t; };
+    for (const [key, id, name] of [['nozzle', 'edN', 'Nozzle'], ['bed', 'edB', 'Bed']]) {
+      const a = num(id + '1', name), b = num(id + '2', name), v = a === null && b === null ? null : [a ?? b, b ?? a], was = nums(s[key]).length ? pair(s[key]) : null;
+      if (JSON.stringify(v && [...v].sort((x, y) => x - y)) !== JSON.stringify(was)) body[key] = v;
+    }
+    const w = num('edW', 'Weight left');
+    if (w !== s.remaining) { if (w === null) throw new Error('Weight left: type a number, or 0 if it\'s empty'); body.weight = w; }
+    if (!Object.keys(body).length) return say('ok', 'Nothing changed.');
+    await act(`/api/spools/${s.id}/edit`, body, r => { stamp = Date.now(); edKey = ''; globalThis.render(); say('ok', ['✓ Saved', r.note, r.tdfp].filter(Boolean).join('; ')); });
+  }
   function drawPc(s) {
     const t = !app && tag(s);
     el('pc').innerHTML = app ? '' : `<p class="hint" style="margin:10px 0 0">Reading and writing tags needs the SpoolSwitch app on an Android phone.</p>` +
@@ -95,11 +123,12 @@ const full = (() => {
     el('one').classList.toggle('on', !!s);
     el('acts').hidden = !app || full.archived;
     el('finders').classList.toggle('both', !!app && !full.archived);
-    if (!s) { el('finders').append(el('acts')); drawn = ''; if (!one && urlId()) { history.replaceState(null, '', '/spools'); pushed = false; } if (!job) el('read').textContent = 'Read a tag'; return; }
+    if (!s) { el('finders').append(el('acts')); drawn = ''; if (!one) edId = null; if (!one && urlId()) { history.replaceState(null, '', '/spools'); pushed = false; } if (!job) el('read').textContent = 'Read a tag'; return; }
     el('pTag').append(el('acts'));
-    for (const id of ['pLabel', 'pTag', 'pPlace']) el(id).hidden = s.archived;
+    for (const id of ['pEd', 'pLabel', 'pTag', 'pPlace']) el(id).hidden = s.archived;
     const key = [s.id, size, stamp].join();
     if (!s.archived && key !== drawn) { drawLabel(s); drawn = key; }       // not on every redraw: the picture would blink
+    if (!s.archived) drawEdit(s);
     drawPc(s); drawPlace(s); drawEnd(s);
   }
   const count = list => (el('arch').textContent = full.archived ? 'Show active' : 'Show archived',
@@ -210,12 +239,15 @@ const full = (() => {
       if (x) return toSlot(x.dataset.slot); });
     on('where', 'change', e => { if (e.target.id !== 'place') return; typing = e.target.value === '+';
       if (typing) { globalThis.render(); el('place').value = '+'; el('newL').focus(); } else toPlace(e.target.value); });
+    on('ed', 'submit', e => { e.preventDefault(); return save(); });
     on('where', 'submit', e => { e.preventDefault(); toPlace(el('newL').value); });
     on('end', 'click', e => { const b = e.target.closest('[data-end]'); if (b) return end(b.dataset.end); });
     el('ask').addEventListener('cancel', () => setTimeout(() => globalThis.render()));       // Esc is Dismiss: the picker goes back too
     const id = one = urlId();
+    edit = new URLSearchParams(location.search).has('edit');
     await load();
     if (id) await show(id);
+    if (id && new URLSearchParams(location.search).has('edit') && me()) el('pEd').scrollIntoView({block: 'center'});
   }
   return {archived: false, only: null, start, render, count, pager, opened, back};
 })();
