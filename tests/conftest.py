@@ -98,6 +98,8 @@ class World:
                     else:
                         s[k] = v
                 return httpx.Response(200, json=s)
+            if m and req.method == "DELETE":
+                return httpx.Response(200, json={}) if self.spools.pop(int(m.group(1)), None) else httpx.Response(404)
             m = re.fullmatch(r"/api/v1/filament/(\d+)", path)
             if m and req.method == "PATCH":
                 hits = [s["filament"] for s in self.spools.values() if s["filament"].get("id") == int(m.group(1))]
@@ -164,6 +166,7 @@ class Fake3DFP:
         self.calls = []
         self.filaments = {}      # number -> details
         self.used_up = False
+        self.refuse_delete = False
 
     def now(self):
         self.clock += 1
@@ -197,6 +200,14 @@ class Fake3DFP:
         if path.startswith("/my/spools/") and req.method == "GET":
             s = self.spools.get(path.split("/")[-1])   # codes are case-sensitive
             return httpx.Response(200, json={"data": s}) if s else httpx.Response(404, json={"error": {"code": "not_found"}})
+        if path.startswith("/my/spools/") and req.method == "DELETE":
+            if self.refuse_delete:
+                return httpx.Response(403, json={"error": {"code": "forbidden", "message": "read only key"}})
+            code = path.split("/")[-1]
+            if code not in self.spools:
+                return httpx.Response(404, json={"error": {"code": "not_found"}})
+            self.delete(code)
+            return httpx.Response(204)
         if path.startswith("/filaments/"):
             if self.used_up:
                 return httpx.Response(429, headers={"Retry-After": "0"}, json={"error": {"code": "rate_limited"}})

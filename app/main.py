@@ -39,6 +39,10 @@ class SwitchReq(BaseModel):
     link_code: str | None = None
 
 
+class MoveReq(BaseModel):
+    location: str
+
+
 class SlotReq(BaseModel):
     slot: str
 
@@ -108,10 +112,12 @@ class LinkReq(BaseModel):
     create: list[str] = []
 
 
-def _page(name: str) -> HTMLResponse:
+def _page(name: str, *swaps: tuple[str, str]) -> HTMLResponse:
     """A static page with its scripts' addresses tied to the app version, so a browser or proxy holding an older
     copy of a script can't serve it with a newer page."""
     html = (STATIC / name).read_text(encoding="utf-8").replace(".js?v=2", f".js?v={__version__}")
+    for a, b in swaps:
+        html = html.replace(a, b)
     return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
@@ -163,6 +169,12 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     async def _spools() -> list[dict]:
         try:
             return await state["sm"].spools()
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman unreachable: {exc}")
+
+    async def _archived() -> list[dict]:
+        try:
+            return await state["sm"].archived_spools()
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"Spoolman unreachable: {exc}")
 
@@ -468,6 +480,60 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     @app.post("/api/undo")
     async def api_undo(req: UndoReq):
         return await state["switcher"].undo(req.history_id)
+
+    # ---- Spools page: one spool's label, tag and place, and the end of its life ----------------
+    @app.get("/spools")
+    async def spools_page():
+        """The RFID page's list and spool view, with the label, location and archive parts switched on."""
+        return _page("rfid.html", ('data-tab="rfid"', 'data-tab="spools"'), ("SpoolSwitch · RFID", "SpoolSwitch · Spools"))
+
+    @app.get("/api/locations")
+    async def api_locations():
+        """Places a spool can go that aren't printer slots: those in use in Spoolman and those 3DFP knows."""
+        sync, seen = state["sync"], {"shelf": "Shelf"}
+        for loc in [s.get("location") or "" for s in await _spools()] + list(sync.locmap.raw):
+            loc = loc.strip()
+            if loc and loc.lower() != "empty" and not sync.locmap.is_slot(loc):
+                seen.setdefault(loc.lower(), loc)
+        return {"locations": sorted(seen.values(), key=str.lower)}
+
+    @app.post("/api/spools/{spool_id}/location", dependencies=[Depends(_json_only)])
+    async def api_spool_move(spool_id: int, req: MoveReq):
+        if state["sync"].locmap.is_slot(req.location):
+            raise SwitchError("That's a printer slot: pick it under its printer")
+        if req.location.strip().lower() == "empty":
+            raise SwitchError("3DFP keeps Empty for used-up spools: use Archive instead")
+        return await state["switcher"].move(spool_id, req.location)
+
+    @app.post("/api/spools/{spool_id}/archive", dependencies=[Depends(_json_only)])
+    async def api_spool_archive(spool_id: int):
+        s, others = await state["switcher"].set_archived(spool_id, True)
+        return {"ok": True, "tdfp": await state["sync"].spool_archived(s, others)}
+
+    @app.post("/api/spools/{spool_id}/restore", dependencies=[Depends(_json_only)])
+    async def api_spool_restore(spool_id: int):
+        s, others = await state["switcher"].set_archived(spool_id, False)
+        return {"ok": True, "location": s.get("location") or "", "tdfp": await state["sync"].spool_restored(s, others)}
+
+    @app.post("/api/spools/{spool_id}/delete", dependencies=[Depends(_json_only)])
+    async def api_spool_delete(spool_id: int):
+        """For good, in 3DFP first: if 3DFP refuses, the spool stays in both."""
+        sm = state["sm"]
+        everything = await _spools() + await _archived()
+        s = next((x for x in everything if x["id"] == spool_id), None)
+        if not s:
+            raise HTTPException(404, f"spool {spool_id} not found")
+        try:
+            tdfp = await state["sync"].delete_in_3dfp(s, everything)
+        except (TdfpError, httpx.HTTPError) as exc:
+            raise HTTPException(502, f"3DFP didn't delete it, so nothing was changed: {exc}")
+        try:
+            await sm.delete(spool_id)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, f"Spoolman didn't delete it{' (' + tdfp + ')' if tdfp else ''}: {error_text(exc)}")
+        if slot := state["slotmap"].resolve(s.get("location")):
+            await state["switcher"]._resync({slot})
+        return {"ok": True, "tdfp": tdfp}
 
     # ---- 3DFP sync / link wizard ----------------------------------------------------
     def _need_sync():
@@ -863,9 +929,9 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         return uid
 
     @app.get("/api/rfid")
-    async def api_rfid():
-        """Every active spool with what its box shows, and what a QIDI and a Creality tag for it should hold."""
-        spools = await _spools()
+    async def api_rfid(archived: bool = False):
+        """Every active spool (or every archived one) with what its box shows, and what a QIDI and a Creality tag for it should hold."""
+        spools = await (_archived() if archived else _spools())
         links = _link_codes(spools)
         rows = []
         for s in spools:
@@ -876,6 +942,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             info = dict(lb["rows"])
             qidi = qidi_tags.suggest(s, tdfp_color=(t or {}).get("color") or "")
             rows.append({**summarize(s), "brand": lb["brand"], "type": lb["material"], "name": lb["name"],
+                         "code": links.get(s["id"]) or extra_value(s, settings.link_field) or "", "archived": archived,
                          "nozzle": info.get("Nozzle", ""), "bed": info.get("Bed", ""), "printer": kind, "tags": _tags(s),
                          "qidi_written": _written(s), "qidi_state": qidi_tags.state(_written(s), qidi),
                          "creality_written": extra_value(s, creality_tags.EXTRA_KEY) or "",

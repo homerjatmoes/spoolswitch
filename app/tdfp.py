@@ -6,6 +6,7 @@ Docs: https://3dfilamentprofiles.com/docs/api
 - GET /my/spools/{short_code}
 - GET /filaments/{id}  -> temperatures and other details of one filament
 - PATCH /my/spools  (array of <=50 updates, applied in order; per-item errors; counts as one request)
+- DELETE /my/spools/{short_code}
 - 60 req/min per key, monthly quota; 400/404/422 count, 401/402 don't.
 """
 from __future__ import annotations
@@ -109,6 +110,14 @@ class Tdfp:
                 return None
             raise
         return body.get("data", body) if isinstance(body, dict) else None
+
+    async def delete(self, code: str) -> None:
+        """Removes the spool from 3DFP for good. One that's already gone is fine."""
+        try:
+            await self._req("DELETE", f"/my/spools/{code}")
+        except TdfpError as exc:
+            if exc.status != 404:
+                raise
 
     async def filament(self, number: str | int) -> dict | None:
         """One filament of 3DFP's database, with its temperatures. None if it isn't there."""

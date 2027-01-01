@@ -91,6 +91,12 @@ class Spoolman:
         r.raise_for_status()
         return r.json()
 
+    async def delete(self, spool_id: int) -> None:
+        """Removes the spool for good. One that's already gone is fine."""
+        r = await self.http.delete(f"{self.api}/spool/{spool_id}")
+        if r.status_code != 404:
+            r.raise_for_status()
+
     async def set_location(self, spool_id: int, location: str) -> dict:
         return await self.patch(spool_id, {"location": location})
 

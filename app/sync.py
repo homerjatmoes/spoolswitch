@@ -175,6 +175,10 @@ class LocationMap:
             return False
         return not (cs == SHELF and not cd.startswith("slot:"))
 
+    def is_slot(self, loc: str | None) -> bool:
+        """A printer slot by either side's name, including 3DFP slots of printers SpoolSwitch doesn't have."""
+        return self.canon(loc).startswith("slot:") or bool(_slot_match((loc or "").strip()))
+
     def status(self) -> list[dict]:
         out = []
         for p in self.printers:
@@ -505,6 +509,7 @@ class Sync:
             return
         try:
             sm_spools = await self.spoolman.spools()
+            sm_archived = await self.spoolman.archived_spools()
         except httpx.HTTPError as exc:
             self.note("warning", f"Spoolman unreachable during sync: {exc}")
             return
@@ -513,6 +518,7 @@ class Sync:
         self.db.cache_put(res["data"])
         self._relearn()
         links = self.links(sm_spools)
+        used_up = self.links(sm_archived)
         created = moved = archived = reweighed = 0
         for t in res["data"]:
             code = (t.get("short_code") or "").upper()
@@ -520,7 +526,8 @@ class Sync:
                 continue
             s = links.get(code)
             if s is None:
-                if not first and self.settings.tdfp_create_in_spoolman and self._linkable(t, links):
+                if not first and self.settings.tdfp_create_in_spoolman and self._linkable(t) \
+                        and code not in used_up and t.get("remaining_grams") != 0:
                     if await self._create_from(t):
                         created += 1
                 continue
@@ -571,7 +578,7 @@ class Sync:
                               f"{moved} moved, {reweighed} reweighed, {archived} archived")
         await self._reconcile_locations()
 
-    def _linkable(self, t: dict, links: dict) -> bool:
+    def _linkable(self, t: dict) -> bool:
         """Only auto-create spools added to 3DFP after the link wizard ran (3DFP has no created date,
         so 'new' = a code that wasn't in 3DFP when the wizard ran)."""
         if not self.db.get("linked_at"):
@@ -650,6 +657,7 @@ class Sync:
         3DFP's Empty location (per the user's empty-spool preference there)."""
         try:
             archived = await self.spoolman.archived_spools()
+            in_use = self.links(await self.spoolman.spools())
         except httpx.HTTPError:
             return
         updates = []
@@ -659,10 +667,63 @@ class Sync:
                 code = next((t["short_code"] for t in self.db.cache_all()
                              if parse_ext(t.get("external_id")) == s["id"]), None)
             cached = self.db.cache_get(code) if code else None
+            if code and code.upper() in in_use:
+                continue        # another spool with the same 3DFP number is still in use
             if cached and cached.get("remaining_grams") not in (0, None):
                 updates.append({"short_code": code, "remaining_grams": 0})
         if updates:
             await self._patch(updates, "archived in Spoolman → emptied")
+
+    # -- archive, restore and delete on the Spools page ------------------------------
+    def _code_of(self, s: dict) -> str | None:
+        """A spool's 3DFP number, from its own field or from 3DFP's side."""
+        return self._code(s) or next((t["short_code"].upper() for t in self.db.cache_all()
+                                      if parse_ext(t.get("external_id")) == s["id"]), None)
+
+    def _shared(self, s: dict, others: list[dict], code: str) -> bool:
+        return any(o["id"] != s["id"] and self._code_of(o) == code for o in others)
+
+    async def spool_archived(self, s: dict, active: list[dict]) -> str:
+        """Just archived in Spoolman: 0 g in 3DFP now, not at the next sync. Returns what happened there."""
+        code = self._code_of(s) if self.enabled else None
+        if not code or not self.db.cache_get(code):
+            return ""
+        if self._shared(s, active, code):
+            return "3DFP left alone: another spool has the same 3DFP number"
+        res = await self._patch([{"short_code": code, "remaining_grams": 0}], "archived on the Spools page")
+        return "0 g in 3DFP" if res and not error_text(res[0]) else "3DFP didn't take it; the next sync tries again"
+
+    async def spool_restored(self, s: dict, active: list[dict]) -> str:
+        """Back in use in Spoolman: its weight and location go back to 3DFP, which had it as empty."""
+        code = self._code_of(s) if self.enabled else None
+        if not code or not self.db.cache_get(code):
+            return ""
+        if self._shared(s, active, code):
+            return "3DFP left alone: another spool has the same 3DFP number"
+        # Weight first: on its own, so a location 3DFP refuses can't hold it up.
+        ups = []
+        if s.get("remaining_weight") is not None:
+            ups.append({"short_code": code, "remaining_grams": max(0, min(10000, round(float(s["remaining_weight"]))))})
+        ok, val = self.locmap.to_tdfp(s.get("location"))
+        if ok:
+            ups.append({"short_code": code, "location": val})
+        res = await self._patch(ups, "restored on the Spools page")
+        return "restored in 3DFP" if res and not any(error_text(r) for r in res) else \
+            "3DFP didn't take all of it: check the spool there"
+
+    async def delete_in_3dfp(self, s: dict, others: list[dict]) -> str:
+        """Before the spool is deleted in Spoolman. Raises when 3DFP refuses, so neither side loses it alone."""
+        code = self._code_of(s)
+        if not code:
+            return ""
+        if not self.enabled:
+            return "3DFP sync is off, so it's still in 3DFP"
+        if self._shared(s, others, code):
+            return "kept in 3DFP: another spool has the same 3DFP number"
+        await self.tdfp.delete(self._real(code))
+        self.db.cache_del([code])
+        self.note("info", f"{code} deleted in 3DFP (Spools page)")
+        return "deleted in 3DFP"
 
     async def _create_from(self, t: dict, location: str | None = None) -> dict | None:
         code = t["short_code"].upper()
@@ -712,7 +773,8 @@ class Sync:
             await self.spoolman.set_extra_text(sid, self.settings.link_field, t["short_code"])
             return s
         if self.settings.tdfp_create_in_spoolman and self.db.get("linked_at") \
-                and code not in set(self.db.get("known_codes") or []):
+                and code not in set(self.db.get("known_codes") or []) and t.get("remaining_grams") != 0 \
+                and code not in self.links(await self.spoolman.archived_spools()):
             return await self._create_from(t)
         return None
 
@@ -725,11 +787,17 @@ class Sync:
             self.db.set("as_of", res["as_of"])
         sm_spools = await self.spoolman.spools()
         links = self.links(sm_spools)
+        archived = self.links(await self.spoolman.archived_spools())
         linked_sm = {s["id"] for s in links.values()}
         free_t = [t for t in res["data"] if t.get("short_code") and t["short_code"].upper() not in links]
         free_s = [s for s in sm_spools if s["id"] not in linked_sm]
+        # Used up: archived in Spoolman, or empty in 3DFP. There's nothing to link or create for those.
+        used_up = [t for t in free_t if t["short_code"].upper() in archived]
+        free_t = [t for t in free_t if t["short_code"].upper() not in archived]
+        empty = lambda t: t.get("remaining_grams") == 0
         scored = sorted(((match_score(t, s, self.settings.color_tolerance, self.locmap.same), i, j)
-                         for i, t in enumerate(free_t) for j, s in enumerate(free_s)), reverse=True)
+                         for i, t in enumerate(free_t) for j, s in enumerate(free_s)
+                         if not (empty(t) and (s.get("remaining_weight") or 0) > 0)), reverse=True)
         used_t, used_s, pairs = set(), set(), []
         for sc, i, j in scored:
             if sc <= 0:
@@ -744,8 +812,10 @@ class Sync:
                         "tdfp": _t_summary(self.db.cache_get(c) or {"short_code": c})}
                        for c, s in sorted(links.items(), key=lambda kv: kv[1]["id"])],
             "pairs": sorted(pairs, key=lambda p: p["score"]),
-            "tdfp_only": [_t_summary(t) for i, t in enumerate(free_t) if i not in used_t],
-            "spoolman_only": [_s_summary(s) for j, s in enumerate(free_s) if j not in used_s],
+            "tdfp_only": [_t_summary(t) for i, t in enumerate(free_t) if i not in used_t and not empty(t)],
+            "used_up": [{**_t_summary(t), "spool_id": (archived.get(t["short_code"].upper()) or {}).get("id")}
+                        for t in used_up + [t for i, t in enumerate(free_t) if i not in used_t and empty(t)]],
+            "spoolman_only": [{**_s_summary(s), "same_as": (links.get(self._code(s) or "") or {}).get("id")} for j, s in enumerate(free_s) if j not in used_s],
         }
 
     async def apply_links(self, pairs: list[dict], create_codes: list[str]) -> dict:
@@ -761,7 +831,11 @@ class Sync:
             done += 1
         await self._patch(updates, "link")
         created = 0
+        taken = self.links(await self.spoolman.spools()).keys() | self.links(await self.spoolman.archived_spools()).keys()
         for code in create_codes:
+            if code.upper() in taken:       # a second one would be a duplicate
+                self.note("warning", f"{code} not created: Spoolman already has a spool with that 3DFP number")
+                continue
             t = self.db.cache_get(code)
             if t and await self._create_from(t):
                 created += 1

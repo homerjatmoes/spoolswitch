@@ -50,17 +50,48 @@ dialog h3{margin:0 0 8px;font-size:21px}dialog p{margin:0 0 16px;color:#c5cde2}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}.two button{padding:16px 0;font-weight:600}
 .two button:only-child{grid-column:1/3}
 .danger{background:var(--hot);border-color:var(--hot);color:#1a0d05}
+/* The Spools page: the same list and spool view, with label, location and archive around it. */
+.full .acts{position:static;background:none;padding:12px 0 0}
+.full{padding-bottom:40px}
+.full .panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:12px 0}
+.panel h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);margin:0 0 10px}
+.full .panel .to{margin:0}.full .panel button{background:var(--bg)}.full .panel .seg button{background:transparent}
+.full .panel button.pri{background:var(--acc)}.full .panel .seg button[aria-pressed=true]{background:#2b365e}
+.full .acts button{padding:13px 0;font-size:16px}
+.full .box{min-height:0}
+.full.findy .acts div{grid-template-columns:1fr}.full.findy #write,.full.findy #format{display:none}
+.full #other{margin:0 0 10px;padding:6px 0}
+#list em{margin-left:auto;font-style:normal;color:var(--dim);font-size:14px;white-space:nowrap}
+.top2{display:flex;justify-content:space-between;align-items:center;margin:10px 4px 0}
+.top2 .hint{margin:0!important}.link{background:none!important;border:0;color:var(--acc);padding:6px 0;font-size:14px;font-weight:600}
+.pager{display:flex;justify-content:space-between;align-items:center;margin-top:14px}
+.lab{display:flex;gap:12px;align-items:flex-start}.lab img{width:min(56%,300px);border-radius:8px;background:#fff}.lab .seg{flex:1;grid-template-columns:1fr}
+.lab .seg button,.lab .seg button:first-child,.lab .seg button:last-child{border-radius:0}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px}
+.three a{display:block;text-align:center;text-decoration:none;color:inherit;border:1px solid var(--line);border-radius:12px;padding:11px 0;background:var(--bg)}
+.three a.pri{background:var(--acc);border-color:var(--acc);color:#0e1424;font-weight:700}
+.full .panel .pr{display:flex;justify-content:space-between;align-items:center;width:100%;border:0;border-top:1px solid var(--line);border-radius:0;background:none;padding:13px 2px;font-weight:600}
+.pr small{color:var(--dim);font-weight:400}.pr span::before{content:"▸ ";color:var(--dim)}.pr[aria-expanded=true] span::before{content:"▾ "}
+.slots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding-bottom:12px}
+.slots button{padding:8px 4px;font-weight:600}.slots small{display:block;font-weight:400;font-size:12px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slots button[aria-current=true]{box-shadow:inset 0 0 0 2px var(--acc)}
+#place{margin-top:8px}.new{display:flex;gap:8px;margin-top:8px}
+.full .panel .del{border-color:var(--bad);color:#ff9a9a}
+.pc{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.pc code{flex:1 1 100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px;overflow-wrap:anywhere}
+.res button{float:right;padding:4px 12px;margin:-4px 0 0 10px}
+@media (min-width:860px){.full{max-width:980px}.full #one.on{display:grid;grid-template-columns:1fr 1fr;gap:0 16px;align-items:start}.full #one>#other{grid-column:1/3;justify-self:start}}
 </style>
 </head>
 <body>
 <div id="top" data-tab="rfid"></div><script src="/static/nav.js?v=2"></script>
-<script src="/static/qidi.js?v=1"></script>
+<script src="/static/qidi.js?v=2"></script><script src="/static/spools.js?v=2"></script>
 <p class="hint" id="noApp" hidden>Reading and writing tags needs the SpoolSwitch app on an Android phone (version 1.2 or newer). Here you can look up what a spool's tag would hold.</p>
 <div id="res" class="res" hidden role="status" aria-live="polite"></div>
 <div id="find">
   <input type="search" id="q" placeholder="Search brand, type, color, number" aria-label="Search spools" autocomplete="off">
-  <p class="hint" id="count" style="margin:10px 4px 0">Loading…</p>
+  <div class="top2"><p class="hint" id="count" style="margin:10px 4px 0">Loading…</p><button class="link" id="arch" hidden>Show archived</button></div>
   <div id="list"></div>
+  <div class="pager" id="pager" hidden><button id="prev">Previous</button><span class="hint" id="pageNo" style="margin:0"></span><button id="next">Next</button></div>
 </div>
 <div id="one" hidden>
   <div id="box"></div>
@@ -71,7 +102,7 @@ dialog h3{margin:0 0 8px;font-size:21px}dialog p{margin:0 0 16px;color:#c5cde2}
   </div>
   <button id="other">Choose another spool</button>
 </div>
-<div class="acts"><div><button id="read">Read</button><button id="write">Write</button><button id="format">Format</button></div></div>
+<div class="acts" id="acts"><div><button id="read">Read</button><button id="write">Write</button><button id="format">Format</button></div></div>
 <dialog id="ask"><h3 id="askT"></h3><p id="askP"></p><div class="two" id="askB"></div></dialog>
 
 <script>
@@ -84,8 +115,9 @@ async function api(path, body) {
   return j;
 }
 const app = window.Android && window.Android.rfid ? window.Android : null;
-const PAGE = 60;
-let spools = [], mats = {}, cfg = null, one = null, kind = 'qidi', job = null, picks = {}, colorPicks = {}, unknownUid = null;
+const FULL = $('#top').dataset.tab === 'spools';        // the Spools page; see spools.js
+const PAGE = FULL ? 20 : 60;
+let spools = [], mats = {}, cfg = null, one = null, kind = 'qidi', job = null, picks = {}, colorPicks = {}, unknownUid = null, page = 0;
 try { kind = localStorage.getItem('spoolswitch.tagKind') || kind; } catch (e) {}
 const byId = id => spools.find(s => s.id === id);
 const label = s => `#${s.id} ${s.brand} ${s.name}`.trim();
@@ -157,19 +189,23 @@ function render() {
     const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
     let list = spools.filter(x => words.every(w => x.find.includes(w)));
     if (unknownUid && unknownUid.ids) list = list.filter(x => unknownUid.ids.includes(x.id));
-    $('#count').textContent = unknownUid ? 'Which spool is this tag on? It will be remembered.' : many(list) + (list.length > PAGE ? `, first ${PAGE} shown` : '');
-    $('#list').innerHTML = list.slice(0, PAGE).map(x => `<button data-id="${x.id}"><i style="background:${paint(x).bg}"></i><span>${esc(label(x))}
-      <small>${esc(x.type)}${x.location ? ' · ' + esc(x.location) : ''}</small></span></button>`).join('') +
+    if (FULL) page = Math.max(0, Math.min(page, Math.ceil(list.length / PAGE) - 1));
+    $('#count').textContent = unknownUid ? 'Which spool is this tag on? It will be remembered.' : FULL ? full.count(list) : many(list) + (list.length > PAGE ? `, first ${PAGE} shown` : '');
+    if (FULL) full.pager(list.length);
+    $('#list').innerHTML = list.slice(page * PAGE, (page + 1) * PAGE).map(x => `<button data-id="${x.id}"><i style="background:${paint(x).bg}"></i><span>${esc(label(x))}
+      <small>${esc(x.type)}${x.location ? ' · ' + esc(x.location) : ''}</small></span>${FULL && x.remaining != null ? `<em>${x.remaining} g</em>` : ''}</button>`).join('') +
       (unknownUid && unknownUid.ids ? '<button data-id="all">None of these: show all spools</button>' : '');
   }
   $('#read').className = !s ? 'pri' : ''; $('#write').className = s ? 'pri' : '';
   $('#read').disabled = !app; $('#format').disabled = !app; $('#write').disabled = !app || !s || !tag(s);
   for (const [id, op, text] of [['#read', 'read', 'Read'], ['#write', 'write', 'Write'], ['#format', 'format', 'Format']])
     $(id).textContent = job && job.op === op ? 'Cancel' : text;
+  if (FULL) full.render(s);
 }
 function say(kind, text) { const r = $('#res'); r.hidden = !text; r.className = 'res ' + kind; r.textContent = text || ''; if (text) scrollTo(0, 0); }
 function choose(id) {
   one = id; const s = byId(id);
+  if (FULL) full.opened(id);
   if (s && s.printer) kind = s.printer;             // in a printer: the tag that printer reads
   render(); scrollTo(0, 0);
 }
@@ -254,8 +290,8 @@ window.onRfid = async r => {
 $('#read').onclick = () => start('read');
 $('#write').onclick = () => start('write');
 $('#format').onclick = () => start('format');
-$('#other').onclick = () => { if (job) { app.cancel(); job = null; } one = null; unknownUid = null; $('#q').value = ''; say('', ''); render(); };
-$('#q').oninput = render;
+$('#other').onclick = () => { if (FULL && full.back()) return; if (job) { app.cancel(); job = null; } one = null; unknownUid = null; $('#q').value = ''; say('', ''); render(); };
+$('#q').oninput = () => { page = 0; render(); };
 $('#list').onclick = async e => {
   const b = e.target.closest('[data-id]'); if (!b) return;
   if (b.dataset.id === 'all') { unknownUid.ids = null; render(); return; }
@@ -271,13 +307,14 @@ $('#what').onchange = e => { if (e.target.id === 'mat') picks[one] = e.target.va
   if (e.target.id === 'fmt' && !job) setExact(!!e.target.value);
   render(); };
 async function load() {
-  const r = await api('/api/rfid');
+  const r = await api('/api/rfid' + (FULL && full.archived ? '?archived=true' : ''));
   mats = r.creality_materials; cfg = r.cfg;
-  spools = r.spools.map(s => ({...s, find: `#${s.id} ${s.brand} ${s.type} ${s.name} ${s.location}`.toLowerCase()}));
+  spools = r.spools.map(s => ({...s, find: `#${s.id} ${s.brand} ${s.type} ${s.name} ${s.location} ${s.code}`.toLowerCase()}));
+  if (FULL) spools.sort((a, b) => b.id - a.id);
   render();
 }
-$('#noApp').hidden = !!app;
-load().catch(e => { $('#count').textContent = 'Could not load: ' + e.message; });
+$('#noApp').hidden = !!app || FULL;
+(FULL ? full.start() : load()).catch(e => { $('#count').textContent = 'Could not load: ' + e.message; });
 </script>
 </body>
 </html>

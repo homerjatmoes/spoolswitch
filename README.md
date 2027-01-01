@@ -30,7 +30,7 @@ and Creality (SPARKX i7 with CFS Lite) are built in.
    reverse proxy runs on the Unraid host's own IP, turn on Settings > Docker > "Host access to custom networks",
    or the container and the host can't reach each other.
 6. Stop the old `spoolman-watcher` container (this app replaces it; running both just double-posts), then start the stack with a rebuild (`docker compose up -d --build`).
-7. Open **Slot labels** (`PUBLIC_URL/labels`) and print the slot labels (40 x 30 mm, 203 dpi, for Phomemo/Labelife). Downloads: each label as AML (a Labelife label file), PDF or PNG; per printer as one PDF or an AML ZIP; or all labels as one PDF, an AML ZIP or a PNG ZIP. PDFs have one exactly-40 x 30 mm label per page, so Labelife can print them in bulk at 100%. Stick one by each slot.
+7. Open **Slot Labels** (`PUBLIC_URL/labels`) and print the slot labels (40 x 30 mm, 203 dpi, for Phomemo/Labelife). Downloads: each label as AML (a Labelife label file), PDF or PNG; per printer as one PDF or an AML ZIP; or all labels as one PDF, an AML ZIP or a PNG ZIP. PDFs have one exactly-40 x 30 mm label per page, so Labelife can print them in bulk at 100%. Stick one by each slot.
 
    ![The slot labels page: one group per printer, each label downloadable as PDF or PNG](docs/labels-page.png)
 8. To update after a push to GitHub: rebuild the stack (`docker compose build --no-cache && docker compose up -d`).
@@ -59,7 +59,7 @@ in, which stays signed in for 180 days after its last use. Sign in over HTTPS, n
 
 <sub>Screenshots from the app running against its test data (`python -m tests.devserver`).</sub>
 
-- Every page has the same header: tabs for **Slots** (switching), **3DFP sync**, **Slot labels**, **Spool labels**, **Tags**, **OrcaSlicer** and **Measure**, the app
+- Every page has the same header: tabs for **Slots** (switching), **Spools**, **3DFP**, **Slot Labels**, **Spool Labels**, **Tags**, **OrcaSlicer** and **Measure**, the app
   version, and, with a 3DFP key set, this month's API requests left (see below).
 - On a phone, use "Add to Home Screen" to get the SpoolSwitch icon and a full-screen app.
 - Scan the slot label (or tap the slot), then scan the spool (Spoolman QR `web+spoolman:s-<id>`, or its 3DFP label) or pick it from the list. Order doesn't matter; it applies as soon as both are known and offers Undo.
@@ -68,9 +68,20 @@ in, which stays signed in for 180 days after its last use. Sign in over HTTPS, n
 - A slot or spool label read by the **camera** asks "Use this slot" / "Use this spool" first (with the spool's color, weight and where it is now), since labels sit close together on a box or shelf and a neighbor's is easily read by mistake (middle and right pictures). A new 3DFP label asks too. After an answer, the same label is ignored for 8 s, and a frame with several labels in it is skipped. Tapping a slot, picking a spool from the list or typing a code doesn't ask.
 - Slot QR codes open `PUBLIC_URL/s/<printer>-<slot>`, so the phone's stock camera app also works: it opens the page with the slot preselected.
 
+## Spools
+
+The **Spools** tab has everything for one spool in one place. Search the list (20 a page, newest first) and open a spool to:
+
+- print its label, in either size
+- read, write and format its QIDI or Creality tag (in the Android app; a computer gets the QIDI data to copy, or as `.mct`)
+- move it to a printer slot, a shelf or a new location. Each change asks first and can be undone
+- **archive** it: archived in Spoolman and 0 g in 3DFP at once. **Show archived** lists those, to restore one with its weight
+- **delete** it for good, in 3DFP first and then in Spoolman. If 3DFP refuses, nothing is deleted. If another spool has the
+  same 3DFP number (a duplicate), the 3DFP spool stays
+
 ## Spool labels
 
-The **Spool labels** tab makes a label for every active spool in Spoolman, in 40 x 30 or 50 x 30 mm: brand logo,
+The **Spool Labels** tab makes a label for every active spool in Spoolman, in 40 x 30 or 50 x 30 mm: brand logo,
 material and type ("PLA+ High Speed"), the manufacturer's color name ("Gray Blue"), color code, temperatures, net weight
 and Spoolman's IDs. Each comes as **AML** (open it in the Labelife app on the phone), **PNG** or **PDF**. Tick several
 for one PDF with a label per page, or a ZIP of `.aml` files.
@@ -187,7 +198,8 @@ What stays in step after that:
 | Remaining weight | Spoolman → 3DFP (absolute grams); a weight you correct in 3DFP → Spoolman | push ~90 s after each print ends, plus daily; 3DFP corrections at the next poll |
 | New spools | 3DFP → Spoolman (vendor/filament created if missing) | next poll, or at once when you scan the new label |
 | Deleted in 3DFP | Spoolman spool archived | next poll |
-| Archived in Spoolman | set to 0 g in 3DFP (3DFP then moves it to Empty) | next poll |
+| Archived in Spoolman | set to 0 g in 3DFP (3DFP then moves it to Empty) | next poll; at once from the **Spools** tab |
+| Archived, restored or deleted on the **Spools** tab | Spoolman and 3DFP | at once |
 
 Spools already in 3DFP when you ran the wizard are never auto-created; link them in the wizard.
 
@@ -208,7 +220,7 @@ green, yellow from 200 left, red from 10% left.
 | Weights (`TDFP_WEIGHT_PUSH`): `after_print` | 1 per print end that changed a weight, plus the daily check |
 | Each slot change (switch/undo) | 1 |
 | Scanning a 3DFP label SpoolSwitch hasn't seen | 1 |
-| Looking up missing temperatures (**Spool labels**, when you press it) | 1 per filament, once |
+| Looking up missing temperatures (**Spool Labels**, when you press it) | 1 per filament, once |
 
 Roughly 13 a day idle (about 400 a month), more with heavy printing and swapping. For the fewest requests, use
 `TDFP_POLL_MINUTES=1440` and `TDFP_WEIGHT_PUSH=daily` (about 3 a day plus one per slot change) and press
@@ -231,7 +243,7 @@ catches up after the reset.
 
 ## Missing colors
 
-**Spool labels > Missing colors** lists multicolor filaments (dual, rainbow, gradient...) with fewer than two colors in Spoolman, looks the colors up on
+**Spool Labels > Missing colors** lists multicolor filaments (dual, rainbow, gradient...) with fewer than two colors in Spoolman, looks the colors up on
 3DFP, and writes them after you press the button.
 
 ## Dev

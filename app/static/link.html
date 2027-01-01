@@ -74,9 +74,12 @@ details summary.bad{color:#facc15;font-weight:600}
   <p class="hint">Pick the Spoolman spool by hand, or tick "create" to add it to Spoolman.</p>
   <div class="card" id="tonly"></div>
 
-  <h2>Only in Spoolman <small id="sOnlyCount"></small></h2>
-  <p class="hint">These have no 3DFP spool. Add them in 3DFP (that's where labels come from), then come back here.</p>
-  <div class="card" id="sonly"></div>
+  <details id="usedBox"><summary id="usedSum">Used up</summary>
+    <p class="hint">Empty in 3DFP, or archived in Spoolman. Nothing to do here.</p><div class="card" id="used"></div></details>
+
+  <details id="sonlyBox"><summary id="sOnlySum">Only in Spoolman</summary>
+    <p class="hint">These spools aren't in 3DFP. That's fine: labels, tags and slots all work from Spoolman. If you add one to 3DFP later,
+       you can link it here.</p><div class="card" id="sonly"></div></details>
 
   <details><summary id="linkedSum">Already linked</summary><div class="card" id="linked"></div></details>
 </div>
@@ -154,8 +157,10 @@ function render() {
   const opts = '<option value="">choose Spoolman spool…</option>' + c.spoolman_only.map(s => `<option value="${s.id}">#${s.id} ${esc(s.label)}${s.remaining != null ? ' · ' + s.remaining + ' g' : ''}</option>`).join('');
   $('#tOnlyCount').textContent = c.tdfp_only.length;
   $('#tonly').innerHTML = c.tdfp_only.map(t => `<div class="pair"><span></span>${tSp(t)}<span class="arrow">→</span><div class="row"><select data-code="${esc(t.code)}">${opts}</select><label class="row hint"><input type="checkbox" data-create="${esc(t.code)}"> create</label></div></div>`).join('') || '<div class="hint">None.</div>';
-  $('#sOnlyCount').textContent = c.spoolman_only.length;
-  $('#sonly').innerHTML = c.spoolman_only.map(s => `<div class="pair"><span></span>${sSp(s)}</div>`).join('') || '<div class="hint">None.</div>';
+  $('#usedSum').textContent = `Used up (${c.used_up.length})`;
+  $('#used').innerHTML = c.used_up.map(t => `<div class="pair"><span></span>${tSp(t)}<span class="arrow"></span><span class="row hint">${t.spool_id ? 'archived in Spoolman, #' + t.spool_id : 'not in Spoolman'}</span></div>`).join('') || '<div class="hint">None.</div>';
+  $('#sOnlySum').textContent = `Only in Spoolman (${c.spoolman_only.length})`;
+  $('#sonly').innerHTML = c.spoolman_only.map(s => `<div class="pair"><span></span>${sSp(s)}<span class="arrow"></span><span class="row hint">${s.same_as ? `same 3DFP number as #${s.same_as}: one of them may be a duplicate` : ''}</span></div>`).join('') || '<div class="hint">None.</div>';
   $('#linkedSum').textContent = `Already linked (${c.linked.length})`;
   $('#linked').innerHTML = c.linked.map(l => `<div class="pair"><span></span>${tSp(l.tdfp)}<span class="arrow">→</span>${sSp(l.spoolman)}</div>`).join('') || '<div class="hint">None yet.</div>';
   document.querySelectorAll('#wizard input, #wizard select').forEach(e => e.onchange = count);

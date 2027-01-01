@@ -153,6 +153,52 @@ class Switcher:
         touched = {slot} | ({old_slot} if old_slot else set())
         return await self._apply("switch", summary, changes, touched)
 
+    async def move(self, spool_id: int, location: str) -> dict:
+        """To a shelf or any other place that isn't a printer slot."""
+        location = location.strip()
+        if not location or len(location) > 64:
+            raise SwitchError("a location has 1 to 64 characters")
+        if self.slotmap.resolve(location):
+            raise SwitchError(f"{location} is a printer slot: pick it under its printer")
+        target = next((s for s in await self._active() if s["id"] == spool_id), None)
+        if not target:
+            raise SwitchError(f"spool {spool_id} not found (archived?)", 404)
+        label, old = f"{spool_label(target)} (#{spool_id})", target.get("location") or ""
+        if old == location:
+            return {"ok": True, "noop": True, "summary": f"{label} is already in {location}", "history_id": None, "changes": []}
+        try:
+            await self.spoolman.set_location(spool_id, location)
+        except httpx.HTTPError as exc:
+            raise SwitchError(f"Spoolman update failed: {exc}", 502) from exc
+        slot = self.slotmap.resolve(old)
+        return await self._apply("move", f"{label} → {location}", [{"spool_id": spool_id, "old": old, "new": location}],
+                                 {slot} if slot else set())
+
+    async def _active(self) -> list[dict]:
+        try:
+            return await self.spoolman.spools()
+        except httpx.HTTPError as exc:
+            raise SwitchError(f"Spoolman unreachable: {exc}", 502) from exc
+
+    async def set_archived(self, spool_id: int, archived: bool) -> tuple[dict, list[dict]]:
+        """Archive or restore. An archived spool can't stay in a slot, and one coming back never takes a slot.
+        Returns the spool as it is now, and the other active ones."""
+        active = await self._active()
+        try:
+            pool = active if archived else await self.spoolman.archived_spools()
+            s = next((x for x in pool if x["id"] == spool_id), None)
+            if not s:
+                raise SwitchError(f"no {'active' if archived else 'archived'} spool {spool_id}", 404)
+            slot, body = self.slotmap.resolve(s.get("location")), {"archived": archived}
+            if slot:
+                body["location"] = self._park_for(None)
+            s = {**s, **await self.spoolman.patch(spool_id, body)}
+        except httpx.HTTPError as exc:
+            raise SwitchError(f"Spoolman: {exc}", 502) from exc
+        if slot:
+            await self._resync({slot})
+        return s, [x for x in active if x["id"] != spool_id]
+
     async def unload(self, slot_text: str) -> dict:
         slot = self._slot(slot_text)
         spools = await self.spoolman.spools()

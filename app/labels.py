@@ -174,7 +174,7 @@ def sheet_html(groups: list[tuple[str, str, list[tuple[str, str]]]], warn_url: b
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1e2747">
-<title>SpoolSwitch · Slot labels</title>
+<title>SpoolSwitch · Slot Labels</title>
 <link rel="icon" href="/static/icons/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <link rel="manifest" href="/static/manifest.webmanifest">
