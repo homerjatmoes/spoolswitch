@@ -324,7 +324,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                 slots.append({
                     "index": i, "label": label, "key": p.slot_key(i),
                     "location": p.location(i, settings.location_format),
-                    "active": st.active_index == i,
+                    "active": st.active_index == i, "external": p.is_external(i),
                     "spool": summarize(by_id[sid]) if sid in by_id else None,
                     "source": asg.source.get(slot),
                     "conflict": asg.conflicts.get(slot),
@@ -492,6 +492,18 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     async def api_unload(req: SlotReq):
         return await state["switcher"].unload(req.slot)
 
+    @app.post("/api/external/use", dependencies=[Depends(_json_only)])
+    async def api_external_use(req: SlotReq):
+        """Count usage on the spool in the external holder from now on, for when the printer doesn't report it."""
+        slot = state["slotmap"].resolve(req.slot)
+        p = state["slotmap"].printer(slot[0]) if slot else None
+        if not p or not p.is_external(slot[1]):
+            raise SwitchError("that isn't an external spool holder", 404)
+        st = await state["watcher"].use_external(p)
+        if st.active_index != slot[1] or st.spool_id is None or st.note:
+            raise SwitchError(f"{p.label}: {st.note or 'not reachable'}", 502)
+        return {"ok": True, "summary": f"{p.label} now counts on the external spool (#{st.spool_id})"}
+
     @app.post("/api/undo")
     async def api_undo(req: UndoReq):
         return await state["switcher"].undo(req.history_id)
@@ -633,12 +645,12 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     def _items(request: Request):
         base = _base(request)
         for p in settings.printers:
-            for i in range(p.slots):
+            for i in range(len(p.labels())):
                 yield p, i, f"{base}/s/{p.slot_key(i)}", p.location(i, settings.location_format)
 
     @app.get("/labels", response_class=HTMLResponse)
     async def labels_sheet(request: Request):
-        groups = [(p.name, _pkey(p), [(p.slot_key(i), f"{p.label} {p.labels()[i]}") for i in range(p.slots)])
+        groups = [(p.name, _pkey(p), [(p.slot_key(i), f"{p.label} {p.labels()[i]}") for i in range(len(p.labels()))])
                   for p in settings.printers]
         return labels.sheet_html(groups, warn_url=not settings.public_url)
 
@@ -646,7 +658,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         return p.alias.replace(" ", "")
 
     def _img(request: Request, p, i):
-        return labels.thermal_image(f"{_base(request)}/s/{p.slot_key(i)}", p.label, p.labels()[i])
+        return labels.thermal_image(f"{_base(request)}/s/{p.slot_key(i)}", p.label, p.label_text(i))
 
     def _pdf(data: bytes, filename: str, download: bool = True) -> Response:
         disp = "attachment" if download else "inline"
@@ -655,7 +667,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
 
     @app.get("/labels.pdf")
     async def labels_pdf_all(request: Request):
-        imgs = [_img(request, p, i) for p in settings.printers for i in range(p.slots)]
+        imgs = [_img(request, p, i) for p in settings.printers for i in range(len(p.labels()))]
         return _pdf(labels.labels_pdf(imgs), "SpoolSwitch-slot-labels.pdf")
 
     def _printer(pkey: str):
@@ -668,13 +680,13 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     @app.get("/labels/printer/{pkey}.pdf")
     async def labels_pdf_printer(request: Request, pkey: str):
         p = _printer(pkey)
-        imgs = [_img(request, p, i) for i in range(p.slots)]
+        imgs = [_img(request, p, i) for i in range(len(p.labels()))]
         return _pdf(labels.labels_pdf(imgs), f"SpoolSwitch-{_pkey(p)}-labels.pdf")
 
     def _slot_aml(request: Request, p, i) -> bytes:
         """A slot label as a Labelife .aml: the same 40 x 30 mm thermal image, in one page."""
         url = f"{_base(request)}/s/{p.slot_key(i)}"
-        return spool_labels.aml_bytes(labels.label_thermal(url, p.label, p.labels()[i]),
+        return spool_labels.aml_bytes(labels.label_thermal(url, p.label, p.label_text(i)),
                                       f"SpoolSwitch {p.slot_key(i)}", 40, 30)
 
     def _zip(files: list[tuple[str, bytes]], filename: str) -> Response:
@@ -689,17 +701,17 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     @app.get("/labels/printer/{pkey}.aml.zip")
     async def labels_aml_printer(request: Request, pkey: str):
         p = _printer(pkey)
-        return _zip([(f"SpoolSwitch-{p.slot_key(i)}.aml", _slot_aml(request, p, i)) for i in range(p.slots)],
+        return _zip([(f"SpoolSwitch-{p.slot_key(i)}.aml", _slot_aml(request, p, i)) for i in range(len(p.labels()))],
                     f"SpoolSwitch-{_pkey(p)}-labels-aml.zip")
 
     @app.get("/labels.aml.zip")
     async def labels_aml_all(request: Request):
         return _zip([(f"SpoolSwitch-{p.slot_key(i)}.aml", _slot_aml(request, p, i))
-                     for p in settings.printers for i in range(p.slots)], "SpoolSwitch-slot-labels-aml.zip")
+                     for p in settings.printers for i in range(len(p.labels()))], "SpoolSwitch-slot-labels-aml.zip")
 
     @app.get("/labels.zip")
     async def labels_zip(request: Request):
-        return _zip([(f"SpoolSwitch-{p.slot_key(i)}.png", labels.label_thermal(url, p.label, p.labels()[i]))
+        return _zip([(f"SpoolSwitch-{p.slot_key(i)}.png", labels.label_thermal(url, p.label, p.label_text(i)))
                      for p, i, url, _ in _items(request)], "SpoolSwitch-slot-labels.zip")
 
     # ---- Spool labels -------------------------------------------------------------
@@ -907,7 +919,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         if ext == "pdf":
             return _pdf(labels.labels_pdf([_img(request, p, slot[1])]), f"SpoolSwitch-{p.slot_key(slot[1])}.pdf", download)
         headers = {"Content-Disposition": f'attachment; filename="SpoolSwitch-{p.slot_key(slot[1])}.png"'} if download else {}
-        return Response(labels.label_thermal(url, p.label, p.labels()[slot[1]]), media_type="image/png", headers=headers)
+        return Response(labels.label_thermal(url, p.label, p.label_text(slot[1])), media_type="image/png", headers=headers)
 
     # ---- QIDI Box tags ------------------------------------------------------------
     QIDI_LIST = {"materials": qidi_tags.MATERIALS, "colors": qidi_tags.COLORS, "vendors": qidi_tags.VENDORS, "codes": qidi_tags.CODES}

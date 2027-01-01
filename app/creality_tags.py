@@ -34,7 +34,7 @@ _CODES = {
     "PLA": {"matte": "14001", "silk": "05001", "wood": "17001", "neon": "15001", "marble": "29001", "sparkle": "01004",
             "aero": "01002", "fast": "01001", "": "04001"},
     "PLA-CF": {"": "02001"}, "PETG": {"fast": "06002", "": "06001"}, "PETG-CF": {"": "06003"}, "ABS": {"fast": "03001", "": "07001"},
-    "ASA": {"": "19001"}, "TPU": {"": "16001"},
+    "ASA": {"": "19001"}, "TPU": {"": "00005"},
 }
 _GENERIC = {name.removeprefix("Generic ").upper(): code for code, name in MATERIALS.items() if name.startswith("Generic ")}
 _LENGTHS = {1000: "0330", 750: "0247", 600: "0198", 500: "0165", 250: "0082"}    # grams -> meters
@@ -47,6 +47,8 @@ def pick_material(spool: dict) -> str | None:
     full = material_of(text)[1]
     key = full if full.startswith(base + "-") else key
     words = words_of(text)
+    if key == "TPU" and ((f.get("vendor") or {}).get("name") or "").strip().lower() == "creality":
+        return "10001" if "hp" in text.lower() else "16001"
     codes = _CODES.get(key) or {}
     return next((c for w, c in codes.items() if w and w in words), None) or codes.get("") or _GENERIC.get(key) or _GENERIC.get(base)
 

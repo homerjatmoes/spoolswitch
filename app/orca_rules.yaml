@@ -29,7 +29,7 @@ unknown:
     PETG-GF: {any: QIDI PETG-GF}
     PET-CF: {any: QIDI PET-CF}
     PET-GF: {any: QIDI PET-GF}
-    TPU: {any: QIDI TPU 95A-HF, aero: QIDI TPU-Aero}
+    TPU: {any: Generic TPU 95A, aero: QIDI TPU-Aero}
     TPU-GF: {any: QIDI TPU-GF}
     ABS: {any: PolyLite ABS}
     ABS-GF: {any: QIDI ABS-GF}
@@ -55,7 +55,7 @@ unknown:
     PLA-CF: {any: Hyper PLA-CF}
     PETG: {any: [CR-PETG, Hyper PETG]}
     PETG-CF: {any: Hyper PETG-CF}
-    TPU: {any: [CR-TPU, HP-TPU]}
+    TPU: {any: Generic TPU}
     ABS: {any: PolyLite ABS}            # Creality ships no ABS profile for the i7
 
 # Brands with a stand-in of their own, tried before "unknown".

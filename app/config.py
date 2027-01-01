@@ -16,6 +16,9 @@ def norm(text: str | None) -> str:
     return re.sub(r"[\s\-_]+", "", text or "").lower()
 
 
+EXTERNAL = "External"        # the slot after the box's own: the spool holder outside it
+
+
 @dataclass
 class Printer:
     name: str
@@ -25,7 +28,8 @@ class Printer:
     label: str = ""  # name printed on slot labels, e.g. "i7 Den"; defaults to alias
     tdfp_slot: str = ""  # 3DFP location of this printer's slots, e.g. "Q2 AMS Slot {n}"; learned if blank
     port: int = 7125
-    slots: int = 4
+    slots: int = 4                          # of the QIDI Box or CFS, without the external holder
+    external: bool = True                   # has a spool holder outside the box
     aliases: list[str] = field(default_factory=list)
     # Fallback slot -> spool id for slots no spool claims by Location.
     fallback: dict[str, int] = field(default_factory=dict)
@@ -43,10 +47,16 @@ class Printer:
         return f"http://{self.host}:{self.port}"
 
     def labels(self) -> list[str]:
-        """Human slot labels: 1-4 for QIDI Box, A-D for Creality CFS."""
-        if self.type == "creality":
-            return list("ABCDEFGH")[: self.slots]
-        return [str(i + 1) for i in range(self.slots)]
+        """Human slot labels: 1-4 for QIDI Box, A-D for Creality CFS, then External."""
+        box = list("ABCDEFGH") if self.type == "creality" else [str(i + 1) for i in range(8)]
+        return box[: self.slots] + ([EXTERNAL] if self.external else [])
+
+    def is_external(self, idx: int | None) -> bool:
+        return idx == self.slots and self.external
+
+    def label_text(self, idx: int) -> str:
+        """The slot as printed on its label."""
+        return "EXT" if self.is_external(idx) else self.labels()[idx]
 
     def names(self) -> set[str]:
         return {self.name, self.alias, *self.aliases}
@@ -117,6 +127,7 @@ def load_printers(path: Path) -> list[Printer]:
                 port=int(p.get("port", 7125)),
                 type=p["type"],
                 slots=int(p.get("slots", 4)),
+                external=bool(p.get("external", True)),
                 aliases=list(p.get("aliases") or []),
                 fallback=fb,
             )

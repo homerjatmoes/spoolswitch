@@ -17,7 +17,7 @@ def test_creality_text():
 @pytest.mark.parametrize("material,name,want", [
     ("PLA", "Red", "CR-PLA"), ("PLA", "Matte Red", "CR-PLA Matte"), ("PLA Silk", "Red", "CR-Silk"), ("PLA", "Wood", "CR-Wood"),
     ("PLA", "High Speed Red", "Hyper PLA"), ("PLA-CF", "Black", "Hyper PLA-CF"), ("PETG", "Red", "CR-PETG"), ("PETG", "Rapid Red", "Hyper PETG"),
-    ("ABS", "Red", "CR-ABS"), ("ASA", "Red", "HP-ASA"), ("TPU", "95A", "CR-TPU"), ("PC", "Clear", "Generic PC"), ("PCTG", "Red", "Generic PCTG"),
+    ("ABS", "Red", "CR-ABS"), ("ASA", "Red", "HP-ASA"), ("TPU", "95A", "Generic TPU"), ("PC", "Clear", "Generic PC"), ("PCTG", "Red", "Generic PCTG"),
     ("PET-CF", "Black", "Generic PET-CF"), ("Mystery", "Red", None)])
 def test_creality_material(material, name, want):
     assert ct.MATERIALS.get(ct.pick_material(mk_spool(1, "X", material, name, "FF0000"))) == want

@@ -47,7 +47,7 @@ const full = (() => {
     if (r.kind === 'slot') {
       await fresh();
       const p = st.printers.find(p => p.name === r.printer), x = p.slots[r.index];
-      if (!x.spool) return x.conflict ? `Several spools are in ${pname(p)}, slot ${x.label}: search for the one you want.` : `${pname(p)}, slot ${x.label} is empty.`;
+      if (!x.spool) return x.conflict ? `Several spools are in ${spot(p, x)}: search for the one you want.` : `${spot(p, x)} is empty.`;
       id = x.spool.id;
     }
     if (r.kind === 'choose') { stop(); buzz(); if (full.archived) await setArchived(false); el('q').value = ''; full.only = r.spools.map(s => s.id); page = 0; globalThis.render(); say('ok', r.message); return; }
@@ -106,8 +106,8 @@ const full = (() => {
     el('where').innerHTML = `<p class="hint">Now at: ${esc(s.location || 'no location')}</p>` + st.printers.map(p => {
       const n = p.slots.filter(x => x.spool).length, on = open.has(p.name);
       return `<button class="pr" data-p="${esc(p.name)}" aria-expanded="${on}"><span>${esc(pname(p))}</span><small>${n} of ${p.slots.length} loaded</small></button>` +
-        (on ? `<div class="slots">${p.slots.map(x => `<button data-slot="${esc(x.key)}"${x.spool && x.spool.id === s.id ? ' aria-current="true"' : ''}
-          aria-label="${esc(pname(p))} slot ${esc(x.label)}, ${x.spool ? esc(x.spool.label) : 'empty'}">${esc(x.label)}<small>${x.spool ? esc(name(x.spool)) : 'empty'}</small></button>`).join('')}</div>` : '');
+        (on ? `<div class="slots">${p.slots.map(x => `<button data-slot="${esc(x.key)}"${x.external ? ' class="wide"' : ''}${x.spool && x.spool.id === s.id ? ' aria-current="true"' : ''}
+          aria-label="${esc(spot(p, x))}, ${x.spool ? esc(x.spool.label) : 'empty'}">${esc(x.label)}<small>${x.spool ? esc(name(x.spool)) : 'empty'}</small></button>`).join('')}</div>` : '');
     }).join('') + `<select id="place" aria-label="Shelf or other place"><option value="">Shelf or other place…</option>${places.map(p =>
       `<option${p === shelf ? ' selected' : ''}>${esc(p)}</option>`).join('')}<option value="+">New location…</option></select>` +
       (typing ? '<form class="new" id="newF"><input id="newL" maxlength="64" placeholder="Name of the location" aria-label="New location"><button>Move</button></form>' : '');
@@ -178,10 +178,11 @@ const full = (() => {
     b.onclick = () => act('/api/undo', {history_id: r.history_id}, u => say('ok', '✓ ' + u.summary));
     el('res').prepend(b);
   }
+  const spot = (p, x) => `${pname(p)}, ${x.external ? 'external holder' : 'slot ' + x.label}`;
   const using = s => { const p = st.printers.find(p => p.slots.some(x => x.active && x.spool && x.spool.id === s.id)); return p ? ` ${pname(p)} has it loaded to print right now.` : ''; };
   async function toSlot(key) {
     await fresh();                                 // who is in the slot now, not when the page was opened
-    const s = me(), p = st.printers.find(p => p.slots.some(x => x.key === key)), x = p.slots.find(x => x.key === key), where = `${pname(p)}, slot ${x.label}`;
+    const s = me(), p = st.printers.find(p => p.slots.some(x => x.key === key)), x = p.slots.find(x => x.key === key), where = `${spot(p, x)}`;
     if (x.spool && x.spool.id === s.id && !x.conflict) return say('ok', `It's already in ${where}.`);
     const inSlot = st.printers.some(p => p.slots.some(y => y.spool && y.spool.id === s.id));
     const park = st.park_location.toLowerCase() !== 'previous' ? st.park_location : inSlot || !s.location ? 'Shelf' : s.location;

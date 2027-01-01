@@ -18,7 +18,7 @@ class SlotMap:
         self._lookup: dict[str, Slot] = {}
         for p in printers:
             for idx, label in enumerate(p.labels()):
-                labels = {norm(label), str(idx + 1)}
+                labels = {norm(label), "ext"} if p.is_external(idx) else {norm(label), str(idx + 1)}
                 for name in p.names():
                     for lab in labels:
                         key = norm(name) + lab
@@ -35,7 +35,7 @@ class SlotMap:
         return self.printers[name]
 
     def all_slots(self) -> list[Slot]:
-        return [(p.name, i) for p in self.printers.values() for i in range(p.slots)]
+        return [(p.name, i) for p in self.printers.values() for i in range(len(p.labels()))]
 
 
 @dataclass

@@ -5,7 +5,7 @@ printers:
     alias: Q2            # used in Location text ("Q2 1") and QR labels
     host: 192.168.1.101
     type: qidi           # 1-4 = slot0-3 of the QIDI Box
-    slots: 4
+    slots: 4             # the box's; the external holder ("Q2 External") comes on top. "external: false" hides it
   - name: Qidi Plus 5
     alias: Plus5
     host: 192.168.1.102

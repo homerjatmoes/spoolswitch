@@ -20,10 +20,10 @@ def loc(world, i):
 def test_state_and_spool_list(client):
     st = client.get("/api/state").json()
     q2 = st["printers"][0]
-    assert [s["label"] for s in q2["slots"]] == ["1", "2", "3", "4"]
+    assert [s["label"] for s in q2["slots"]] == ["1", "2", "3", "4", "External"]
     assert q2["slots"][0]["spool"]["id"] == 1 and q2["slots"][2]["spool"] is None
     den = st["printers"][1]
-    assert [s["label"] for s in den["slots"]] == ["A", "B", "C", "D"] and den["slots"][2]["spool"]["id"] == 4
+    assert [s["label"] for s in den["slots"]] == ["A", "B", "C", "D", "External"] and den["slots"][2]["spool"]["id"] == 4
     spools = client.get("/api/spools").json()
     assert {s["id"] for s in spools} == {1, 2, 3, 4, 5}           # archived hidden
     assert spools[0]["in_slot"] is False                           # unslotted first
@@ -112,17 +112,17 @@ def test_labels_and_pages(client):
     dl = client.get("/labels/Den-C.png?download=1")
     assert 'filename="SpoolSwitch-Den-C.png"' in dl.headers["content-disposition"]
     z = zipfile.ZipFile(io.BytesIO(client.get("/labels.zip").content))
-    assert len(z.namelist()) == 8 and "SpoolSwitch-Den-C.png" in z.namelist()
+    assert len(z.namelist()) == 10 and "SpoolSwitch-Den-C.png" in z.namelist()
     assert client.get("/labels/Zed-1.png").status_code == 404
     sheet = client.get("/labels").text
-    assert sheet.count('download="SpoolSwitch-') == 8 * 4 + 2 * 2 + 3 and "PUBLIC_URL is not set" not in sheet
+    assert sheet.count('download="SpoolSwitch-') == 10 * 4 + 2 * 2 + 3 and "PUBLIC_URL is not set" not in sheet
     one = client.get("/labels/Den-C.pdf?download=1")
     assert one.content[:5] == b"%PDF-" and 'filename="SpoolSwitch-Den-C.pdf"' in one.headers["content-disposition"]
     assert _pages(one.content) == 1 and _mediabox(one.content) == (40.0, 30.0)
     allp = client.get("/labels.pdf")
-    assert allp.headers["content-type"] == "application/pdf" and _pages(allp.content) == 8
+    assert allp.headers["content-type"] == "application/pdf" and _pages(allp.content) == 10
     den = client.get("/labels/printer/Den.pdf")
-    assert _pages(den.content) == 4 and "SpoolSwitch-Den-labels.pdf" in den.headers["content-disposition"]
+    assert _pages(den.content) == 5 and "SpoolSwitch-Den-labels.pdf" in den.headers["content-disposition"]
     assert client.get("/labels/printer/sparkx den.pdf").status_code == 200   # full name works too
     assert client.get("/labels/printer/Nope.pdf").status_code == 404
     import xml.etree.ElementTree as ET
@@ -132,7 +132,7 @@ def test_labels_and_pages(client):
     assert root.findtext("labelWidth") == "40.000" and root.findtext("labelHeight") == "30.000"
     assert root.find(".//Image/content").text   # the label image is inside
     dz = zipfile.ZipFile(io.BytesIO(client.get("/labels/printer/Den.aml.zip").content))
-    assert len(dz.namelist()) == 4 and all(n.endswith(".aml") for n in dz.namelist())
+    assert len(dz.namelist()) == 5 and all(n.endswith(".aml") for n in dz.namelist())
     az = zipfile.ZipFile(io.BytesIO(client.get("/labels.aml.zip").content))
     assert len(az.namelist()) == len(z.namelist())
     assert 'href="/labels/Den-C.aml"' in sheet and 'href="/labels.aml.zip"' in sheet and 'href="/labels/printer/Den.aml.zip"' in sheet
@@ -193,7 +193,7 @@ def test_orca_slots(client):
     r = client.get("/api/orca/slots").json()
     assert r["source"] == "spoolswitch" and r["version"] == 1
     q2 = next(p for p in r["printers"] if p["alias"] == "Q2")
-    assert [s["slot"] for s in q2["slots"]] == [0, 1, 2, 3]
+    assert [s["slot"] for s in q2["slots"]] == [0, 1, 2, 3, 4]
     first = q2["slots"][0]
     assert first["spool_id"] == 1 and first["colors"][0].startswith("#") and first["material"] and first["brand"]
     assert any(s["spool_id"] is None and "colors" not in s for s in q2["slots"] + [x for p in r["printers"] for x in p["slots"]])

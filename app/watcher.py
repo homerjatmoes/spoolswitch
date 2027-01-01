@@ -18,6 +18,8 @@ from .slots import Assignments, SlotMap, build_assignments
 from .spoolman import Spoolman
 
 log = logging.getLogger("spoolswitch.watcher")
+# The filament sensor at the toolhead, as the makers' own configs name it.
+SENSOR = {"qidi": "filament_switch_sensor filament_switch_sensor", "creality": "filament_switch_sensor filament_sensor"}
 
 
 @dataclass
@@ -40,21 +42,68 @@ class Watcher:
     _last_posted: dict[str, tuple[int, int] | None] = field(default_factory=dict)
     _warned: set = field(default_factory=set)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _jobs: dict[str, dict] = field(default_factory=dict)        # the print each printer is on, and whether its box fed it
+    _held: dict[str, int | None] = field(default_factory=dict)  # "Use now": the box slot the printer reported back then
 
     def __post_init__(self) -> None:
         for p in self.printers:
             self.status[p.name] = PrinterStatus()
 
     # ---- printer queries ----------------------------------------------------------
-    async def active_slot(self, p: Printer) -> int | None:
-        """0-based index of the slot currently feeding, or None."""
+    async def active_slot(self, p: Printer, external: bool = False) -> int | None:
+        """0-based index of the slot currently feeding, or None. `external`: there is a spool in the external holder.
+
+        No printer says plainly that it feeds from there: a QIDI gives the same "slot16" when nothing is loaded. So it's
+        the external holder when a print runs, the toolhead's sensor sees filament, and no box slot has fed this print."""
         obj = "box_extras" if p.type == "qidi" else "box"
-        r = await self.http.get(f"{p.base_url}/printer/objects/query", params={obj: ""})
+        r = await self.http.get(f"{p.base_url}/printer/objects/query", params={obj: "", SENSOR[p.type]: "", "print_stats": ""})
         r.raise_for_status()
         status = r.json()["result"]["status"]
         if p.type == "qidi":
-            return parse_qidi_slot((status.get("box_extras") or {}).get("loaded_slot"), p.slots)
-        return parse_creality_slot(status.get("box") or {}, p.slots)
+            idx = parse_qidi_slot((status.get("box_extras") or {}).get("loaded_slot"), p.slots)
+        else:
+            idx = parse_creality_slot(status.get("box") or {}, p.slots)
+        boxed = self._box_fed(p, status.get("print_stats") or {}, idx)
+        if not external:
+            self._held.pop(p.name, None)
+            return idx
+        if p.name in self._held:
+            if idx is None or idx == self._held[p.name]:
+                self._held[p.name] = idx
+                return p.slots
+            del self._held[p.name]                  # a box slot was loaded since
+        if idx is None and boxed is False and (status.get(SENSOR[p.type]) or {}).get("filament_detected"):
+            return p.slots
+        return idx
+
+    def _box_fed(self, p: Printer, stats: dict, idx: int | None) -> bool | None:
+        """Whether a box slot has fed the running print so far; None when nothing prints."""
+        if stats.get("state") not in ("printing", "paused"):
+            self._jobs.pop(p.name, None)
+            return None
+        job, took = self._jobs.get(p.name), float(stats.get("total_duration") or 0)
+        if not job or job["file"] != stats.get("filename") or took < job["took"]:
+            job = self._jobs[p.name] = {"file": stats.get("filename"), "boxed": False}
+        job["took"] = took
+        job["boxed"] = job["boxed"] or idx is not None
+        return job["boxed"]
+
+    async def use_external(self, p: Printer) -> PrinterStatus:
+        """The person says the printer feeds from the external holder. Holds until the printer loads a box slot."""
+        async with self._lock:
+            st = self.status[p.name]
+            try:
+                assignments = build_assignments(await self.spoolman.spools(), self.slotmap)
+                if (p.name, p.slots) not in assignments.mapping:
+                    st.note = "put a spool in the external holder first"
+                    return st
+                self._held.pop(p.name, None)
+                self._held[p.name] = await self.active_slot(p)
+            except (httpx.HTTPError, KeyError, ValueError) as exc:
+                st.note = f"{type(exc).__name__}: {exc}"[:200]
+                return st
+            self._last_posted.pop(p.name, None)
+            return await self.sync_printer(p, assignments)
 
     async def spoolman_connected(self, p: Printer) -> bool:
         r = await self.http.get(f"{p.base_url}/server/spoolman/status")
@@ -76,10 +125,11 @@ class Watcher:
             if not st.spoolman_connected:
                 st.note = "Moonraker's Spoolman is not connected; skipped"
                 return st
-            idx = await self.active_slot(p)
+            idx = await self.active_slot(p, (p.name, p.slots) in assignments.mapping)
             st.active_index = idx
             if idx is None:
                 st.note = "no active slot"
+                self._last_posted.pop(p.name, None)     # the next one loaded is posted, also if it is the same again
                 return st
             slot = (p.name, idx)
             if slot in assignments.conflicts:

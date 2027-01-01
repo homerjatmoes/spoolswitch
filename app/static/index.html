@@ -40,6 +40,7 @@ button:disabled{opacity:.5}
 .slot .sw{display:inline-block;width:12px;height:12px;border-radius:50%;border:1px solid #fff4;vertical-align:-1px;margin-right:5px}
 .slot small{display:block;color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .slot .dot{position:absolute;right:8px;top:8px;width:9px;height:9px;border-radius:50%;background:var(--ok);box-shadow:0 0 6px var(--ok)}
+.ext{grid-column:1/-1;display:flex;gap:8px;align-items:stretch}.ext .slot{flex:1;min-width:0}.ext [data-use]{font-size:14px}
 .slot.conf{border-color:var(--bad)}
 .note{font-size:12px;color:var(--warn);margin-top:6px}
 input[type=search]{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:6px}
@@ -96,7 +97,7 @@ a{color:var(--acc)}
   <small id="cfWhat">Camera read a slot label</small>
   <div class="big" id="cfLoc"></div>
   <div class="now" id="cfNow"></div>
-  <div class="btns"><button class="pri" id="cfYes">Use this slot</button><button id="cfNo">Not this one</button></div>
+  <div class="btns"><button class="pri" id="cfYes">Use this slot</button><button id="cfNo"></button></div>
 </div></div>
 
 <div id="toast"><span id="toastMsg"></span><span class="row"><button id="undoBtn">Undo</button><button id="toastX">✕</button></span></div>
@@ -161,12 +162,14 @@ function renderSlots() {
     return `<div class="printer"><header>${esc(p.name)}<span>${esc(stat)}</span></header><div class="slots">` +
       p.slots.map(s => {
         const sp = s.spool;
-        return `<button class="slot ${sel.slot && sel.slot.key === s.key ? 'sel' : ''} ${s.conflict ? 'conf' : ''}" data-key="${esc(s.key)}" data-loc="${esc(s.location)}">
+        const b = `<button class="slot ${sel.slot && sel.slot.key === s.key ? 'sel' : ''} ${s.conflict ? 'conf' : ''}" data-key="${esc(s.key)}" data-loc="${esc(s.location)}">
           ${s.active ? '<i class="dot" title="feeding now"></i>' : ''}
           <b>${esc(s.label)}</b> ${sp ? sw(sp) + esc(sp.label) : '<small>empty</small>'}
-          <small>${s.conflict ? 'conflict: spools ' + s.conflict.join(', ') : (sp ? '#' + sp.id + (sp.remaining != null ? ' · ' + sp.remaining + ' g' : '') : '')}</small></button>`;
+          <small>${s.conflict ? 'conflict: spools ' + s.conflict.join(', ') : (sp ? '#' + sp.id + (sp.remaining != null ? ' · ' + sp.remaining + ' g' : '') + (s.external && s.active ? ' · used now' : '') : '')}</small></button>`;
+        return !s.external ? b : `<div class="ext">${b}${sp && !s.active && st.reachable && st.spoolman_connected ? `<button data-use="${esc(s.key)}">Use now</button>` : ''}</div>`;
       }).join('') + `</div>${st.note ? `<div class="note">${esc(st.note)}</div>` : ''}</div>`;
   }).join('');
+  document.querySelectorAll('[data-use]').forEach(b => b.onclick = () => useExternal(b.dataset.use));
   document.querySelectorAll('.slot').forEach(b => b.onclick = () => setSlot({key: b.dataset.key, location: b.dataset.loc}));
 }
 
@@ -197,6 +200,14 @@ async function loadHistory() {
   $('#history').innerHTML = h.slice(0, 8).map(e => `<div class="hist ${e.undone ? 'u' : ''}"><span>${esc(e.summary)}</span><span>${new Date(e.ts * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span></div>`).join('') || '<small>Nothing yet.</small>';
 }
 
+// For when a printer doesn't show that it prints from its external holder.
+async function useExternal(key) {
+  const p = state.printers.find(p => p.slots.some(s => s.key === key)), sp = slotInfo(key).spool;
+  if (!await confirmScan({what: 'Count usage on the external spool?', big: sp.label, color: bg(sp), yes: 'Use now', no: 'Dismiss',
+    now: `${p.name} counts on #${sp.id} from now on, until a slot of its box is loaded again.`})) return;
+  try { toast((await api('/api/external/use', {slot: key})).summary); } catch (e) { toast(e.message, true); }
+  await refresh();
+}
 function setSlot(s) { sel.slot = s; renderChips(); maybeGo(); }
 function setSpool(s) { sel.spool = s; renderChips(); maybeGo(); }
 
@@ -214,9 +225,9 @@ async function maybeGo() {
 
 // Labels sit close together (slot labels on a box, spool labels on a shelf), so the camera often reads a
 // neighbor. A slot or spool read by the camera has to be confirmed; typing, tapping or picking does not.
-function confirmScan({what, big, color, now, yes}) {
+function confirmScan({what, big, color, now, yes, no}) {
   return new Promise(resolve => {
-    $('#cfWhat').textContent = what; $('#cfNow').textContent = now; $('#cfYes').textContent = yes;
+    $('#cfWhat').textContent = what; $('#cfNow').textContent = now; $('#cfYes').textContent = yes; $('#cfNo').textContent = no || 'Not this one';
     const b = $('#cfLoc'); b.className = 'big' + (color !== undefined ? ' sp' : ''); b.textContent = '';
     if (color !== undefined) { const d = document.createElement('span'); d.className = 'dot'; d.style.background = color; b.append(d); }
     b.append(document.createTextNode(big));

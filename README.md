@@ -226,7 +226,11 @@ after the reset.
 
 ## Watcher rules (same as active_spool_watcher v2)
 - Location `<alias or name> <slot>` (case/space/hyphen-insensitive; 1-4 QIDI, A-D or 1-4 Creality) maps a spool to a slot. Two spools claiming one slot: neither is used, warned once.
-- Posts to `POST /server/spoolman/spool_id` only when the active slot or its spool changes, so a manual change in Fluidd isn't overridden each poll.
+- Every printer also has `<alias or name> External` (or `Ext`), the spool holder outside the box, with its own slot label. `external: false` under a printer in
+  `config.yaml` hides it. No printer says plainly that it feeds from there, so it counts as active while a print runs, the sensor at the toolhead sees
+  filament and the printer has named no box slot since the print started. It's only considered with a spool in it. If a printer's
+  report is off, **Use now** on the Slots tab sets it by hand until the printer loads a box slot (or SpoolSwitch restarts).
+- Posts to `POST /server/spoolman/spool_id` only when the active slot or its spool changes, or a slot is loaded again, so a manual change in Fluidd isn't overridden each poll.
 - Skips printers whose Moonraker Spoolman isn't connected; unmapped/no active slot leaves the current spool alone; transient failures retry quietly.
 - `slots_fallback` in `config.yaml` covers slots no spool claims by Location.
 
@@ -253,6 +257,8 @@ after the reset.
 `orcaslicer-plugins/spoolswitch_slots_<version>_any.py` is a single-file OrcaSlicer 2.5+ plugin, named for uploading to Orca Cloud. To install it without the cloud, first rename the file to `spoolswitch_slots.py` (OrcaSlicer can't load a plugin file with extra dots in its name, and the same name each time replaces the old version), then use Plugins > Install local plugin, pick the file and tick Activate. After installing, open File > Plugins, select SpoolSwitch Slots and set `spoolswitch_url` in its Config tab (plus `printer_map` only if two printers share a preset name, and `auto_run`). The setting is stored per computer.
 
 Run **Plugins > Run > SpoolSwitch Slots: Load printer slots**. It reads `GET /api/orca/slots` (what Spoolman Locations say is in each slot), writes one filament preset per loaded spool (`<Brand> <Name> (SS<id>)`, built on a stock OrcaSlicer profile, with the color, vendor and any settings of your own from Spoolman) into a local bundle `spoolswitch_slots`, reloads it, and assigns the presets to the plate's filament slots for the selected printer. The printer is matched by its Moonraker address, then by name.
+
+The external holder's spool gets a preset too. It's put on the plate only if the plate has a filament slot for it after the box's own (the 5th); otherwise pick its preset yourself.
 
 Limits: the plate must already have as many filament slots as the printer (OrcaSlicer's plugin API can't add slots or set a slot's color; the color comes from the preset). Usage accounting stays with Moonraker/Spoolman: the plugin never books usage.
 

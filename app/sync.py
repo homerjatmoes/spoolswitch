@@ -145,7 +145,7 @@ class LocationMap:
             return True, loc  # already a 3DFP slot name
         slot = self.slotmap.resolve(loc)
         if slot:
-            tmpl = self.templates.get(slot[0])
+            tmpl = self.templates.get(slot[0]) if slot[1] < self.slotmap.printer(slot[0]).slots else None
             return (True, tmpl.replace("{n}", str(slot[1] + 1))) if tmpl else (False, None)
         return True, loc
 

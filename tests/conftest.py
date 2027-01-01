@@ -21,6 +21,12 @@ def mk_spool(i, vendor, material, name, color, loc="", remaining=800.0, extra=No
                          "vendor": {"name": vendor}}}
 
 
+def more(mr):
+    """The toolhead's filament sensor and the print."""
+    return {**{f"filament_switch_sensor {n}": {"filament_detected": mr.get("filament", True)} for n in ("filament_switch_sensor", "filament_sensor")},
+            "print_stats": {"state": mr.get("state", "standby"), "filename": mr.get("file", "a.gcode"), "total_duration": mr.get("took", 5)}}
+
+
 class World:
     def __init__(self):
         self.spools = {
@@ -142,10 +148,10 @@ class World:
             return httpx.Response(200, json={"result": {"spoolman_connected": mr["connected"]}})
         if path == "/printer/objects/query":
             if "box_extras" in u.params:
-                return httpx.Response(200, json={"result": {"status": {"box_extras": {"loaded_slot": mr["loaded"]}}}})
+                return httpx.Response(200, json={"result": {"status": {"box_extras": {"loaded_slot": mr["loaded"]}, **more(mr)}}})
             if "box" in u.params:
                 return httpx.Response(200, json={"result": {"status": {"box": {
-                    "T1": {"filament": mr["loaded"]}, "state": "ok"}}}})
+                    "T1": {"filament": mr["loaded"]}, "state": "ok"}, **more(mr)}}})
         if path == "/server/spoolman/spool_id" and req.method == "POST":
             mr["posted"].append(json.loads(req.content)["spool_id"])
             return httpx.Response(200, json={"result": {}})
