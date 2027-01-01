@@ -43,8 +43,12 @@ SETTING_FIELDS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "orca_fan_overhang": ("Fan, overhangs", "integer", ("overhang_fan_speed",)),
     "orca_fan_side": ("Side fan", "integer", ("additional_cooling_fan_speed",)),
     "orca_flow": ("Max flow", "float", ("filament_max_volumetric_speed",)),
+    "orca_ratio": ("Flow ratio", "float", ("filament_flow_ratio",)),
+    "orca_pa": ("Pressure advance", "float", ("pressure_advance",)),
+    "orca_nozzle_max": ("Nozzle, highest (purging)", "integer", ("nozzle_temperature_range_high",)),
 }
-LIMITS = {"nozzle": 400, "bed": 150, "chamber": 100, "fan": 100, "flow": 60}
+LIMITS = {"nozzle": 400, "bed": 150, "chamber": 100, "fan": 100, "flow": 60, "ratio": 2, "pa": 2}
+LOWEST = {"orca_flow": 0.5, "orca_ratio": 0.5, "orca_nozzle_max": 150}      # OrcaSlicer can't slice with no flow at all
 # Fans with a speed of their own, which would still run with "Fan, fastest" at 0.
 OTHER_FANS = ("overhang_fan_speed", "internal_bridge_fan_speed", "support_material_interface_fan_speed", "ironing_fan_speed",
               "additional_cooling_fan_speed")
@@ -52,6 +56,8 @@ OTHER_FANS = ("overhang_fan_speed", "internal_bridge_fan_speed", "support_materi
 
 def unit(field: str) -> str | None:
     if SETTING_FIELDS[field][1] == "boolean":
+        return None
+    if field in ("orca_ratio", "orca_pa"):
         return None
     return "%" if field.startswith("orca_fan") else "mm³/s" if field == "orca_flow" else "°C"
 
@@ -234,6 +240,8 @@ def orca_settings(spool: dict, kind: str, profile: str | None, rules: dict) -> d
             out.update({k: round(float(value)) for k in SETTING_FIELDS[field][2]})
     for field, value in overrides(f).items():
         out.update({k: value if isinstance(value, float) else int(value) for k in SETTING_FIELDS[field][2]})
+    if "pressure_advance" in out:
+        out["enable_pressure_advance"] = 1
     low, high, stock = out.get("fan_min_speed"), out.get("fan_max_speed"), values(profile, kind)
     if high is not None:                               # the slowest can't be above the fastest, which wins
         out["fan_min_speed"] = min(stock.get("fan_min", 0) if low is None else low, high)
@@ -309,9 +317,9 @@ class Stock:
                 if value is None or SETTING_FIELDS[field][1] == "boolean":
                     continue
                 top = next(v for k, v in LIMITS.items() if f"orca_{k}" in field)
-                low = 0.5 if field == "orca_flow" else 0          # OrcaSlicer can't slice with no flow at all
+                low = LOWEST.get(field, 0)
                 if not low <= value <= top:
-                    raise ValueError(f"{SETTING_FIELDS[field][0]} should be {low} to {top} {unit(field)}")
+                    raise ValueError(f"{SETTING_FIELDS[field][0]} should be {low} to {top} {unit(field) or ''}".rstrip())
         async with self._saving:
             before = {s["filament"]["id"]: s["filament"] for s in await self.spoolman.spools()
                       if (s.get("filament") or {}).get("id") is not None}

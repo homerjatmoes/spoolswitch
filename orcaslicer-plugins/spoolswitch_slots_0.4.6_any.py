@@ -6,7 +6,7 @@
 # name = "SpoolSwitch Slots"
 # description = "Load the spools SpoolSwitch says are in your printer's slots into OrcaSlicer's filament slots"
 # author = "homerjatmoes"
-# version = "0.4.5"
+# version = "0.4.6"
 # ///
 """SpoolSwitch Slots: an OrcaSlicer plugin (needs OrcaSlicer 2.5 or newer).
 
@@ -59,7 +59,12 @@ PLATES = ("supertack_plate_temp", "cool_plate_temp", "textured_cool_plate_temp",
 SETTINGS = {"nozzle_temperature", "nozzle_temperature_initial_layer", "chamber_temperature", "chamber_minimal_temperature",
             "activate_chamber_temp_control", "fan_min_speed", "fan_max_speed", "overhang_fan_speed", "internal_bridge_fan_speed",
             "support_material_interface_fan_speed", "ironing_fan_speed", "additional_cooling_fan_speed",
-            "filament_max_volumetric_speed", *PLATES, *(p + "_initial_layer" for p in PLATES)}
+            "filament_max_volumetric_speed", "filament_flow_ratio", "pressure_advance", "enable_pressure_advance",
+            "nozzle_temperature_range_high", *PLATES, *(p + "_initial_layer" for p in PLATES)}
+
+
+# Tuned with a 0.4 nozzle: left out for a smaller one.
+NOZZLE_BOUND = {"filament_max_volumetric_speed", "pressure_advance", "enable_pressure_advance"}
 
 
 # ---- pure logic (no OrcaSlicer needed; tested outside it) -------------------------------------------------------
@@ -130,7 +135,7 @@ def small_nozzle(value: object) -> bool:
 
 def build_preset(slot: dict, parent: str, own_flow: bool = True) -> dict:
     """The preset JSON for one loaded spool. Values are lists of strings, as OrcaSlicer stores them.
-    own_flow False: keep the stock profile's max flow. Spoolman's is meant for a 0.4 nozzle and is too much for a smaller one."""
+    own_flow False: keep the stock profile's max flow and pressure advance. Spoolman's are meant for a 0.4 nozzle."""
     name = preset_name(slot)
     colors = slot.get("colors") or []
     colour = "#" + colors[0].lstrip("#")[:6] if colors else "#808080"
@@ -149,7 +154,7 @@ def build_preset(slot: dict, parent: str, own_flow: bool = True) -> dict:
     nozzle, bed = _num(slot.get("nozzle_temp")), _num(slot.get("bed_temp"))
     if isinstance(settings, dict):     # SpoolSwitch 1.7 and newer; 0 is a real value here (a cold chamber)
         preset.update({k: [str(v)] for k, v in settings.items() if k in SETTINGS and isinstance(v, (int, float))
-                       and (own_flow or k != "filament_max_volumetric_speed")})
+                       and (own_flow or k not in NOZZLE_BOUND)})
         nozzle = bed = None            # already among the settings
     if nozzle:
         preset["nozzle_temperature"] = [_fmt(nozzle)]
@@ -244,7 +249,7 @@ def write_bundle(root: Path, folder: str, presets: dict[str, dict]) -> Path:
         if old.name not in keep:
             old.unlink()
     with open(target / "bundle_metadata.json", "w", encoding="utf-8") as handle:
-        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.5"}, handle, indent=2)
+        json.dump({"id": BUNDLE, "name": "SpoolSwitch Slots", "version": "0.4.6"}, handle, indent=2)
     return target
 
 

@@ -118,10 +118,13 @@ def test_settings_from_spoolswitch_win():
 
 
 def test_fan_and_flow():
-    slot = {"spool_id": 1, "settings": {"fan_max_speed": 0, "filament_max_volumetric_speed": 4.5}}
+    slot = {"spool_id": 1, "settings": {"fan_max_speed": 0, "filament_max_volumetric_speed": 4.5, "filament_flow_ratio": 0.97, "pressure_advance": 0.04,
+                                          "enable_pressure_advance": 1, "nozzle_temperature_range_high": 220}}
     p = sp.build_preset(slot, "QIDI UltraPA")
     assert p["fan_max_speed"] == ["0"] and p["filament_max_volumetric_speed"] == ["4.5"]
+    assert p["filament_flow_ratio"] == ["0.97"] and p["pressure_advance"] == ["0.04"] and p["enable_pressure_advance"] == ["1"]
     small = sp.build_preset(slot, "QIDI UltraPA", own_flow=False)
+    assert not {"pressure_advance", "enable_pressure_advance"} & set(small) and small["nozzle_temperature_range_high"] == ["220"]
     assert small["fan_max_speed"] == ["0"] and "filament_max_volumetric_speed" not in small
     assert [sp.small_nozzle(v) for v in ("0.2", ["0.4"], "0.4,0.4", "0.6", "", None)] == [True, False, False, False, False, False]
 

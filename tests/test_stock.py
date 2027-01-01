@@ -110,6 +110,9 @@ def test_fans_and_flow():
     assert settings(orca_fan_min=90, orca_fan_max=40)["fan_min_speed"] == 40
     assert settings(orca_fan_min=100)["fan_max_speed"] == 100
     assert not any("fan" in k for k in settings(orca_flow=4))
+    wood = settings(orca_ratio="0.97", orca_pa="0.04", orca_nozzle_max=220)
+    assert wood["filament_flow_ratio"] == 0.97 and wood["pressure_advance"] == 0.04 and wood["enable_pressure_advance"] == 1
+    assert wood["nozzle_temperature_range_high"] == 220 and "enable_pressure_advance" not in settings(orca_flow=4)
 
 
 def test_saving_flow(client, world):
@@ -120,4 +123,4 @@ def test_saving_flow(client, world):
     assert world.filament_fields["orca_flow"]["field_type"] == "float" and world.filament_fields["orca_fan_max"]["unit"] == "%"
     row = next(r for r in client.get("/api/orca/profiles").json()["filaments"] if r["id"] == 10)
     assert row["qidi"]["temps"]["flow"] == 4.5 and row["qidi"]["temps"]["fan_max"] == 0
-    assert post(orca_flow=0).status_code == 400 and post(orca_fan_max=101).status_code == 400
+    assert post(orca_flow=0).status_code == 400 and post(orca_ratio=97).status_code == 400 and post(orca_pa=4).status_code == 400 and post(orca_fan_max=101).status_code == 400
