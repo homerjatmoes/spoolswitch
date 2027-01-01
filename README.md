@@ -74,7 +74,7 @@ The **Spools** tab has everything for one spool in one place. Search the list (2
 (a slot's label opens the spool in it) or read a tag, and open a spool to:
 
 - print its label, in either size
-- correct its nozzle and bed temperatures (kept on the filament, so for every spool of it) and the weight left, which goes to 3DFP at once
+- correct its nozzle and bed temperatures (kept on the filament, so for every spool of it) and the weight left (Spoolman only)
 - read, write and format its QIDI or Creality tag (in the Android app; a computer gets the QIDI data to copy, or as `.mct`)
 - move it to a printer slot (tap it or scan its label), a shelf or a new location. Each change asks first and can be undone
 - **archive** it: archived in Spoolman and 0 g in 3DFP at once. **Show archived** lists those, to restore one with its weight
@@ -178,36 +178,32 @@ then unplug the sensor and plug it back in. A browser installed as a Flatpak may
 
 ## 3DFP sync
 
-<img src="docs/phone-sync.png" width="300" alt="3DFP sync tab: status, collapsible activity log, slot mapping">
-
 1. Put your key in the stack's `.env` as `TDFP_API_KEY=3dfp_...` and restart. Never commit it.
-2. Your 3DFP printers keep their AMS-style slots (e.g. "Q2 AMS ... Slot 1"). SpoolSwitch learns each printer's
-   3DFP slot names from spools 3DFP already has loaded there and shows the result under **Slot mapping** on
-   `/link` (Den C = the Den's Slot 3). A printer with nothing loaded in 3DFP isn't mapped and is never written to:
-   load one spool into it in 3DFP and press **Sync now**, or set `tdfp_slot: "<exact 3DFP name> Slot {n}"` for
-   it in `config.yaml`. Shelf names you use in Spoolman (other than "Shelf") must exist in 3DFP My Locations.
-   If you rename a printer or move an AMS to another printer in 3DFP (its slots follow), SpoolSwitch relearns
-   the names: when 3DFP refuses a slot name it re-reads the full list and retries once, and it re-reads it
-   daily anyway. The new name must still contain the printer's name or an alias from `config.yaml`.
+2. 3DFP names its printer slots its own way (e.g. "Q2 AMS ... Slot 1"). SpoolSwitch learns each printer's names from
+   spools 3DFP has loaded there, to put a new spool in the right slot (Den C = the Den's Slot 3). If none is loaded,
+   set `tdfp_slot: "<exact 3DFP name> Slot {n}"` for the printer in `config.yaml`.
 3. Open **3DFP sync** (`/link`). It matches 3DFP spools to Spoolman spools by brand, material and color
    (remaining weight tells identical spools apart). Untick wrong pairs, pick or create the rest, press **Link**.
 
-What stays in step after that:
+Spoolman keeps the weights and locations; 3DFP is where new spools come from. After linking:
 | What | Direction | When |
 |---|---|---|
-| Link | Spoolman extra field `tdfp_code` = 3DFP code; 3DFP `external_id` = `spoolman:<id>` | wizard, first scan |
-| Location | both ways, changes only | switches/undo push at once; 3DFP Quick Scan moves arrive at the next poll; edits made in Spoolman are pushed after each poll. A location that merely differs is never "corrected" (linking writes no locations); use **Copy printer slots → 3DFP** on `/link` to make 3DFP's slots match Spoolman |
-| Remaining weight | Spoolman → 3DFP (absolute grams); a weight you correct in 3DFP → Spoolman | push ~90 s after each print ends, plus daily; 3DFP corrections at the next poll |
-| New spools | 3DFP → Spoolman (vendor/filament created if missing) | next poll, or at once when you scan the new label |
+| New spools, with weight, location, nozzle and bed temperatures, full spool size and empty spool weight | 3DFP → Spoolman (vendor/filament created if missing) | next poll, **Sync now**, or at once when you scan the new label |
+| Link | Spoolman extra field `tdfp_code` = 3DFP code; 3DFP `external_id` = `spoolman:<id>` | wizard, import, first scan |
 | Deleted in 3DFP | Spoolman spool archived | next poll |
 | Archived in Spoolman | set to 0 g in 3DFP (3DFP then moves it to Empty) | next poll; at once from the **Spools** tab |
-| Archived, restored or deleted on the **Spools** tab | Spoolman and 3DFP | at once |
+| Restored or deleted on the **Spools** tab | Spoolman and 3DFP (restoring sends the weight and location once) | at once |
+| Deleted in Spoolman itself | nothing: it's listed on the 3DFP tab with a **Delete in 3DFP** button | when you press it |
+
+Later weight and location changes are not exchanged, in either direction. Temperatures a filament already has in
+Spoolman are kept. If 3DFP has none, the filament shows under **Missing temperatures** on Spool Labels. A new spool
+whose 3DFP slot already holds a spool in Spoolman is put on Shelf, and the activity log says so.
 
 Spools already in 3DFP when you ran the wizard are never auto-created; link them in the wizard.
 
-The **Status** card on the 3DFP sync tab shows the last poll and weight push; its **Activity log** is collapsed
-and its label turns yellow while it holds a warning or error from the last 24 hours. **Sync now** polls at once
-(use it after adding spools in 3DFP).
+The 3DFP tab opens from the stored data and shows how old it is. **Sync now** asks 3DFP for changes (use it after
+adding spools in 3DFP). The **Activity log** is collapsed, and its label turns yellow while it holds a warning or
+error from the last 24 hours.
 
 ### API requests
 
@@ -218,16 +214,15 @@ green, yellow from 200 left, red from 10% left.
 | What | Requests |
 |---|---|
 | Poll for changes (`TDFP_POLL_MINUTES`, default 120) | 12 a day at the default |
-| Full re-read for renamed printers/slots | 1 a day |
-| Weights (`TDFP_WEIGHT_PUSH`): `after_print` | 1 per print end that changed a weight, plus the daily check |
-| Each slot change (switch/undo) | 1 |
+| **Sync now** | 1 |
+| A new spool | 1 to link it, plus 1 if its filament is new or lacks temperatures |
+| Archive, restore or delete of a spool that's in 3DFP | 1 |
+| Opening any tab, switching slots, printing | 0 |
 | Scanning a 3DFP label SpoolSwitch hasn't seen | 1 |
 | Looking up missing temperatures (**Spool Labels**, when you press it) | 1 per filament, once |
 
-Roughly 13 a day idle (about 400 a month), more with heavy printing and swapping. For the fewest requests, use
-`TDFP_POLL_MINUTES=1440` and `TDFP_WEIGHT_PUSH=daily` (about 3 a day plus one per slot change) and press
-**Sync now** after adding spools. When the quota runs out, Spoolman and the printers keep working; 3DFP
-catches up after the reset.
+About 12 a day (370 a month). When the quota runs out, Spoolman and the printers keep working; 3DFP catches up
+after the reset.
 
 ## Watcher rules (same as active_spool_watcher v2)
 - Location `<alias or name> <slot>` (case/space/hyphen-insensitive; 1-4 QIDI, A-D or 1-4 Creality) maps a spool to a slot. Two spools claiming one slot: neither is used, warned once.

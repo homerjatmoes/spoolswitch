@@ -215,7 +215,8 @@ def error_text(exc: Exception) -> str:
 
 
 async def find_or_create_filament(sm: "Spoolman", vendor_id: int, name: str, material: str,
-                                  color_hex: str | list | None, weight: float = 1000.0) -> int:
+                                  color_hex: str | list | None, weight: float = 1000.0) -> tuple[dict, bool]:
+    """The filament, and whether it had to be made."""
     colors = parse_colors(color_hex)
     hexv = colors[0] if len(colors) == 1 else None
     name, material = (name or "").strip()[:NAME_MAX].strip(), (material or "").strip()[:NAME_MAX]
@@ -227,7 +228,7 @@ async def find_or_create_filament(sm: "Spoolman", vendor_id: int, name: str, mat
                 # So does one 3DFP gives no color for. Its opacity may have been set by hand too, so that isn't compared.
                 and (f.get("multi_color_hexes") or not colors
                      or (f.get("color_hex") or "").lstrip("#").upper()[:6] == (hexv or "")[:6])):
-            return f["id"]
+            return f, False
     body = {"name": name, "vendor_id": vendor_id, "material": material or "Unknown",
             "density": density_for(material), "diameter": 1.75, "weight": weight}
     if hexv:
@@ -237,15 +238,17 @@ async def find_or_create_filament(sm: "Spoolman", vendor_id: int, name: str, mat
         body["multi_color_direction"] = blend_direction(name)
     r = await sm.http.post(f"{sm.api}/filament", json=body)
     r.raise_for_status()
-    return r.json()["id"]
+    return r.json(), True
 
 
-async def create_spool(sm: "Spoolman", filament_id: int, remaining: float | None, location: str,
+async def create_spool(sm: "Spoolman", filament: dict, remaining: float | None, location: str,
                        extra: dict[str, str]) -> dict:
-    body: dict = {"filament_id": filament_id, "location": location,
+    body: dict = {"filament_id": filament["id"], "location": location,
                   "extra": {k: json.dumps(v) for k, v in extra.items()}}
     if remaining is not None:
         body["remaining_weight"] = float(remaining)
+        if filament.get("weight") and remaining > filament["weight"]:      # Spoolman holds no more than a full spool
+            body["initial_weight"] = float(remaining)
     r = await sm.http.post(f"{sm.api}/spool", json=body)
     r.raise_for_status()
     return r.json()

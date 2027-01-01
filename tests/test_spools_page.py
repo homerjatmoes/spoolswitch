@@ -22,7 +22,7 @@ def test_move_to_a_shelf(client, world, tdfp):
     places = client.get("/api/locations").json()["locations"]
     assert "Drawer 2" in places and "Shelf" in places and not [p for p in places if "slot" in p.lower() or p == "Q2 1"]
     r = post(client, "/api/spools/1/location", {"location": "Drawer 2"}).json()       # out of Q2 1
-    assert world.spools[1]["location"] == "Drawer 2" == tdfp.spools["AAA111"]["location"]
+    assert world.spools[1]["location"] == "Drawer 2" and tdfp.spools["AAA111"]["location"] == "Shelf"
     assert post(client, "/api/undo", {"history_id": r["history_id"]}).status_code == 200
     assert world.spools[1]["location"] == "Q2 1"
     for bad in ("Q2 3", "Q2 AMS Slot 3", "Empty", " "):
@@ -73,7 +73,7 @@ def test_duplicate_leaves_3dfp_to_the_other(client, world, tdfp):
     assert "another spool" in post(client, "/api/spools/7/delete").json()["tdfp"]
     assert "another spool" in post(client, "/api/spools/8/archive").json()["tdfp"]
     client.post("/api/sync/poll")
-    assert tdfp.spools["EEE555"]["remaining_grams"] == 800 and 7 not in world.spools
+    assert tdfp.spools["EEE555"]["remaining_grams"] == 400 and 7 not in world.spools
 
 
 def test_archived_spool_is_not_created_again(client, world, tdfp):
@@ -96,6 +96,7 @@ def test_archived_spool_is_not_created_again(client, world, tdfp):
 def test_empty_in_3dfp_without_a_spool_is_used_up(client, world, tdfp):
     link_all(client)
     tdfp.touch("ZZZ999", remaining_grams=0)
+    client.post("/api/sync/poll")
     world.spools[9] = {**world.spools[3], "id": 9, "extra": {"tdfp_code": json.dumps("CCC333")}}
     cand = client.get("/api/link/candidates").json()
     assert cand["tdfp_only"] == [] and [(t["code"], t["spool_id"]) for t in cand["used_up"]] == [("ZZZ999", None)]
@@ -120,11 +121,11 @@ def test_edit_temperatures_and_weight(client, world, tdfp):
     missing = {m["id"]: m for m in client.get("/api/temps").json()["missing"]}
     assert missing[10]["spool"] == 5 and missing[10]["lacks"] == ["nozzle", "bed"]
     edit = lambda **b: post(client, "/api/spools/1/edit", b)
-    assert edit(nozzle=[250, 230], bed=[70, 70], weight=612).json() == {"ok": True, "tdfp": "612 g in 3DFP", "note": ""}
+    assert edit(nozzle=[250, 230], bed=[70, 70], weight=612).json() == {"ok": True, "note": ""}
     rows = {s["id"]: s for s in client.get("/api/rfid").json()["spools"]}
     assert (rows[1]["nozzle"], rows[1]["bed"], rows[1]["remaining"]) == ("230-250°C", "70°C", 612)
     assert rows[5]["nozzle"] == "230-250°C" and rows[5]["remaining"] == 800 and rows[1]["same_filament"] == 1 and rows[2]["same_filament"] == 0
-    assert tdfp.spools["AAA111"]["remaining_grams"] == 612
+    assert tdfp.spools["AAA111"]["remaining_grams"] == 700
     client.post("/api/sync/poll")
     assert world.spools[1]["remaining_weight"] == 612
     assert 10 not in {m["id"] for m in client.get("/api/temps").json()["missing"]}

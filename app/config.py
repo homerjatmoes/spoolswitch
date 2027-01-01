@@ -73,7 +73,6 @@ class Settings:
     watcher_enabled: bool = True
     tdfp_api_key: str = ""
     tdfp_poll_minutes: int = 120
-    tdfp_weight_push: str = "after_print"   # after_print | daily | off
     tdfp_create_in_spoolman: bool = True
     color_tolerance: float = 8.0
     default_spool_price: float | None = 20.0   # for spools without a price; None = leave them
@@ -144,12 +143,9 @@ def load_settings(env: Mapping[str, str] | None = None, load_config: bool = True
         tdfp_api_key=e.get("TDFP_API_KEY", "").strip(),
         tdfp_poll_minutes=int(e.get("TDFP_POLL_MINUTES", "120") or 120),
         default_spool_price=_price(e.get("DEFAULT_SPOOL_PRICE", "20")),
-        tdfp_weight_push=(e.get("TDFP_WEIGHT_PUSH", "after_print") or "after_print").strip().lower(),
         tdfp_create_in_spoolman=_bool(e.get("TDFP_CREATE_IN_SPOOLMAN"), True),
         color_tolerance=float(e.get("COLOR_MATCH_TOLERANCE", "8") or 8),
     )
-    if s.tdfp_weight_push not in ("after_print", "daily", "off"):
-        raise ValueError("TDFP_WEIGHT_PUSH must be after_print, daily or off")
     if "{printer}" not in s.location_format or "{slot}" not in s.location_format:
         raise ValueError("LOCATION_FORMAT must contain {printer} and {slot}")
     if not s.spoolman_url:

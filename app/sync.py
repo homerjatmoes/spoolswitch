@@ -21,15 +21,16 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Awaitable, Callable
 
 import httpx
 
 from .config import Printer, Settings, norm
 from .slots import SlotMap
-from .spoolman import color_direction, error_text, parse_colors, spool_colors
+from .spoolman import color_direction, error_text as http_error, parse_colors, spool_colors
 from .spoolman import (Spoolman, archive_spool, create_spool, extra_value, find_or_create_filament,
                        find_or_create_vendor, lacks_price, spool_label)
-from .tdfp import conflict_occupant, Tdfp, TdfpError, error_text
+from .tdfp import Tdfp, TdfpError, error_text
 
 log = logging.getLogger("spoolswitch.sync")
 SHELF = "shelf"  # 3DFP's name for "no location"
@@ -167,27 +168,9 @@ class LocationMap:
     def same(self, a: str | None, b: str | None) -> bool:
         return self.canon(a) == self.canon(b)
 
-    def should_write(self, src: str | None, dst: str | None) -> bool:
-        """Copy location src over dst? A bare "Shelf" only means "not in a printer", so it never
-        replaces a more specific shelf (e.g. 3DFP "Den: Shelf 1"); it does replace a slot."""
-        cs, cd = self.canon(src), self.canon(dst)
-        if cs == cd:
-            return False
-        return not (cs == SHELF and not cd.startswith("slot:"))
-
     def is_slot(self, loc: str | None) -> bool:
         """A printer slot by either side's name, including 3DFP slots of printers SpoolSwitch doesn't have."""
         return self.canon(loc).startswith("slot:") or bool(_slot_match((loc or "").strip()))
-
-    def status(self) -> list[dict]:
-        out = []
-        for p in self.printers:
-            tmpl = self.templates.get(p.name)
-            out.append({"printer": p.name, "pattern": tmpl, "source": self.source.get(p.name),
-                        "slots": [{"spoolswitch": p.location(i, self.fmt),
-                                   "tdfp": tmpl.replace("{n}", str(i + 1)) if tmpl else None}
-                                  for i in range(p.slots)]})
-        return out
 
 
 # ---- colour / matching -----------------------------------------------------------------
@@ -303,7 +286,8 @@ class Sync:
     locmap: LocationMap
     log_lines: list[dict] = field(default_factory=list)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    _weight_due: float = 0.0
+    # Called with a new spool's filament, whether it was just made, and its 3DFP number: fills in what 3DFP knows about it.
+    on_import: Callable[[dict, bool, object], Awaitable[dict]] | None = None
 
     def __post_init__(self) -> None:
         self.log_lines = self.db.get("log") or []
@@ -385,114 +369,6 @@ class Sync:
             self.db.cache_update(upd["short_code"], **fields)
         return res
 
-    async def push_moves(self, changes: list[dict]) -> None:
-        """changes: [{spool_id, new}] in the order they were applied (parked spools first)."""
-        if not self.enabled or not changes:
-            return
-        try:
-            sm = {s["id"]: s for s in await self.spoolman.spools()}
-        except httpx.HTTPError:
-            return
-        code_of = {s["id"]: c for c, s in self.links(list(sm.values())).items()}
-        updates = []
-        for c in changes:
-            if c["spool_id"] not in code_of:
-                continue
-            ok, val = self.locmap.to_tdfp(c["new"])
-            if not ok:
-                pending = self.db.get("pending") or {}
-                pending[str(c["spool_id"])] = c["new"]
-                self.db.set("pending", pending)
-                self.note("warning", f"no 3DFP slot known for '{c['new']}' yet; {code_of[c['spool_id']]} will be "
-                                     "moved in 3DFP once the printer is mapped (see Slot mapping on /link)")
-                continue
-            updates.append({"short_code": code_of[c["spool_id"]], "location": val})
-        res = await self._patch(updates, "location")
-        # 3DFP can rename a printer or move an AMS to another printer, and its slots follow. A slot name
-        # SpoolSwitch learned earlier is then unknown there: relearn names from a full list and retry once.
-        bad = {r["short_code"].upper() for r in res if "invalid_location" in (error_text(r) or "")}
-        if bad:
-            await self.refresh_names("a location was refused")
-            retry = []
-            for c in changes:
-                code = code_of.get(c["spool_id"])
-                if code and code.upper() in bad:
-                    ok, val = self.locmap.to_tdfp(c["new"])
-                    sent = next(u["location"] for u in updates if u["short_code"].upper() == code.upper())
-                    if ok and val != sent:
-                        retry.append({"short_code": code, "location": val})
-            if retry:
-                res = res + await self._patch(retry, "location (retry with relearned names)")
-        await self._resolve_conflicts(res, updates, sm, code_of)
-
-    async def _resolve_conflicts(self, res: list[dict], updates: list[dict], sm: dict, code_of: dict) -> None:
-        """3DFP 2.379: a move into an AMS slot that already holds a spool fails with location_conflict and names
-        the spool that's there. When Spoolman has that spool somewhere else, 3DFP is just behind: move it there
-        in 3DFP, then retry the move once. If Spoolman also has it in that slot, say so and leave it."""
-        spool_of = {c.upper(): sid for sid, c in code_of.items()}
-        fix, retry = [], []
-        for r in res:
-            if "location_conflict" not in (error_text(r) or ""):
-                continue
-            mine = r["short_code"].upper()
-            sent = next((u["location"] for u in updates if self._real(u["short_code"]).upper() == mine), None)
-            occ = conflict_occupant(r, set(spool_of) | {s["short_code"].upper() for s in self.db.cache_all()
-                                                       if s.get("short_code")}, mine)
-            if not occ or sent is None:
-                continue
-            sid = spool_of.get(occ)
-            where = (sm.get(sid) or {}).get("location") if sid else None
-            ok, val = self.locmap.to_tdfp(where) if where is not None else (False, None)
-            if ok and (val or "shelf").strip().lower() != sent.strip().lower():
-                fix.append({"short_code": occ, "location": val})
-                retry.append({"short_code": mine, "location": sent})
-                self.note("info", f"3DFP had {occ} in '{sent}'; Spoolman has it at '{where}': moving it there first")
-            else:
-                why = (f"Spoolman also has spool #{sid} at '{where}': two spools claim that slot" if sid
-                       else "that spool isn't linked to Spoolman")
-                self.note("warning", f"3DFP slot '{sent}' already holds {occ}; {why}. Move one of them in 3DFP or Spoolman")
-        if fix:
-            await self._patch(fix, "location (clearing an occupied slot)")
-            await self._patch(retry, "location (retry after clearing the slot)")
-
-    async def refresh_names(self, why: str) -> None:
-        """Full spool list (one request) into the cache, then relearn 3DFP slot names. The changes-only poll
-        doesn't show renames that don't touch a spool's record, so this also runs once a day."""
-        try:
-            res = await self.tdfp.spools()
-        except (TdfpError, httpx.HTTPError) as exc:
-            self.note("warning", f"3DFP full refresh failed: {exc}")
-            return
-        old = dict(self.locmap.templates)
-        self.db.cache_put(res["data"])
-        self._relearn()
-        self.db.set("last_full", time.time())
-        changed = {n: t for n, t in self.locmap.templates.items() if old.get(n) != t}
-        for name, tmpl in changed.items():
-            self.note("info", f"{name}: 3DFP slot names now '{tmpl}' ({why})")
-
-    async def push_weights(self, sm_spools: list[dict] | None = None) -> None:
-        if not self.enabled or self.settings.tdfp_weight_push == "off":
-            return
-        sm_spools = sm_spools if sm_spools is not None else await self.spoolman.spools()
-        updates = []
-        for code, s in self.links(sm_spools).items():
-            rem = s.get("remaining_weight")
-            cached = self.db.cache_get(code)
-            if rem is None or cached is None:
-                continue
-            grams = max(0, min(10000, round(float(rem))))
-            if cached.get("remaining_grams") != grams:
-                updates.append({"short_code": code, "remaining_grams": grams})
-        await self._patch(updates, "weight")
-        self.db.set("last_weight_push", time.time())
-
-    def print_finished(self, printer: str) -> None:
-        """Called by the watcher when a print ends; weights are pushed shortly after."""
-        if self.enabled and self.settings.tdfp_weight_push == "after_print":
-            self._weight_due = time.time() + 90  # give Moonraker time to report the last usage
-            self.note("info", f"{printer}: print ended, weight push queued")
-
     # -- poll ----------------------------------------------------------------------
     async def poll(self) -> None:
         async with self._lock:
@@ -514,12 +390,12 @@ class Sync:
             self.note("warning", f"Spoolman unreachable during sync: {exc}")
             return
         first = as_of is None
-        before = {t["short_code"].upper(): t for t in self.db.cache_all()}
         self.db.cache_put(res["data"])
         self._relearn()
         links = self.links(sm_spools)
         used_up = self.links(sm_archived)
-        created = moved = archived = reweighed = 0
+        created = archived = 0
+        there = {s["id"] for s in sm_spools + sm_archived}
         for t in res["data"]:
             code = (t.get("short_code") or "").upper()
             if not code:
@@ -527,36 +403,9 @@ class Sync:
             s = links.get(code)
             if s is None:
                 if not first and self.settings.tdfp_create_in_spoolman and self._linkable(t) \
-                        and code not in used_up and t.get("remaining_grams") != 0:
+                        and code not in used_up and t.get("remaining_grams") != 0 and not self._gone(t, there):
                     if await self._create_from(t):
                         created += 1
-                continue
-            # 3DFP-side move (e.g. Quick Scan): apply to Spoolman unless it is just our own push echoing.
-            prev = before.get(code)
-            tdfp_moved = prev is None or not self.locmap.same(prev.get("location"), t.get("location"))
-            if not first and tdfp_moved and self.locmap.should_write(t.get("location"), s.get("location")):
-                new = self.locmap.from_tdfp(t.get("location"))
-                try:
-                    await self.spoolman.set_location(s["id"], new)
-                    s["location"] = new
-                    moved += 1
-                    self.note("info", f"{code} moved in 3DFP → Spoolman #{s['id']} location '{new}'")
-                except httpx.HTTPError as exc:
-                    self.note("warning", f"Spoolman update for #{s['id']} failed: {exc}")
-            # Weight edited in 3DFP (someone weighed the spool): copy it to Spoolman. Our own pushes
-            # are already in the cache, so they don't count as a change here.
-            new_g = t.get("remaining_grams")
-            cur = s.get("remaining_weight")
-            if (not first and prev is not None and new_g is not None
-                    and new_g != prev.get("remaining_grams")
-                    and (cur is None or round(float(cur)) != new_g)):
-                try:
-                    await self.spoolman.patch(s["id"], {"remaining_weight": float(new_g)})
-                    s["remaining_weight"] = float(new_g)
-                    reweighed += 1
-                    self.note("info", f"{code} weight set to {new_g} g in 3DFP → Spoolman #{s['id']}")
-                except httpx.HTTPError as exc:
-                    self.note("warning", f"Spoolman weight for #{s['id']} failed: {exc}")
         for code in res["deleted"]:
             code = str(code).upper()
             s = links.get(code)
@@ -573,10 +422,33 @@ class Sync:
         self.db.set("last_poll", time.time())
         if first:
             self.note("info", f"3DFP first sync: {len(res['data'])} spools cached")
-        elif created or moved or archived or reweighed or res["data"]:
-            self.note("info", f"3DFP poll: {len(res['data'])} changed, {created} created, "
-                              f"{moved} moved, {reweighed} reweighed, {archived} archived")
-        await self._reconcile_locations()
+        elif created or archived or res["data"]:
+            self.note("info", f"3DFP poll: {len(res['data'])} changed, {created} created, {archived} archived")
+        await self._repair_links()
+        await self._empty_archived()
+
+    def _gone(self, t: dict, there: set[int]) -> bool:
+        """Was linked to a Spoolman spool that has been deleted since."""
+        sid = parse_ext(t.get("external_id"))
+        return sid is not None and sid not in there
+
+    async def _repair_links(self) -> None:
+        try:
+            links = self.links(await self.spoolman.spools())
+        except httpx.HTTPError:
+            return
+        await self._patch([{"short_code": code, "external_id": ext_id(s["id"])} for code, s in links.items()
+                           if (t := self.db.cache_get(code)) and t.get("external_id") != ext_id(s["id"])], "link repair")
+
+    async def delete_gone(self, code: str) -> None:
+        """Deletes a 3DFP spool whose Spoolman spool was deleted. Checked again here: nothing else may be deleted this way."""
+        spools = await self.spoolman.spools() + await self.spoolman.archived_spools()
+        t = self.db.cache_get(code)
+        if not t or code.upper() in self.links(spools) or not self._gone(t, {s["id"] for s in spools}):
+            raise ValueError("It isn't a spool that was deleted in Spoolman. Press Sync now and look again.")
+        await self.tdfp.delete(self._real(code))
+        self.db.cache_del([code])
+        self.note("info", f"{code.upper()} deleted in 3DFP (3DFP page)")
 
     def _linkable(self, t: dict) -> bool:
         """Only auto-create spools added to 3DFP after the link wizard ran (3DFP has no created date,
@@ -584,73 +456,6 @@ class Sync:
         if not self.db.get("linked_at"):
             return False  # before the wizard, unknown spools may already exist in Spoolman
         return t["short_code"].upper() not in set(self.db.get("known_codes") or [])
-
-    async def _reconcile_locations(self, baseline: bool = False) -> None:
-        """Push location changes made on the Spoolman side (edited in Spoolman, or a switch that couldn't
-        be sent at the time). A location that merely *differs* between the two is never "corrected":
-        nothing says which side is current. baseline=True records the current state and sends nothing."""
-        try:
-            sm_spools = await self.spoolman.spools()
-        except httpx.HTTPError:
-            return
-        seen = self.db.get("sm_seen") or {}
-        pending = self.db.get("pending") or {}
-        updates, ext, new_seen = [], [], {}
-        for code, s in self.links(sm_spools).items():
-            cached = self.db.cache_get(code)
-            key, cur = str(s["id"]), s.get("location") or ""
-            new_seen[key] = cur
-            if cached is None:
-                continue
-            if cached.get("external_id") != ext_id(s["id"]):
-                ext.append({"short_code": code, "external_id": ext_id(s["id"])})
-            if baseline:
-                continue
-            changed = key in seen and not self.locmap.same(seen[key], cur)
-            if not (changed or key in pending):
-                continue
-            if key in pending and not self.locmap.same(pending[key], cur):
-                pending.pop(key)  # moved again since; the current location is what counts
-                if not changed:
-                    continue
-            if self.locmap.should_write(cur, cached.get("location")):
-                ok, val = self.locmap.to_tdfp(cur)
-                if not ok:
-                    pending[key] = cur
-                    continue
-                updates.append({"short_code": code, "location": val})
-            pending.pop(key, None)
-        self.db.set("sm_seen", new_seen)
-        self.db.set("pending", pending)
-        await self._patch(ext, "link repair")
-        await self._empty_archived()
-        # spools leaving a slot first, so an occupied slot never blocks the move in
-        updates.sort(key=lambda u: u["location"] is not None)
-        await self._patch(updates, "location (changed in Spoolman)")
-
-    async def push_slots(self) -> dict:
-        """User-triggered: make 3DFP's printer slots match Spoolman (which SpoolSwitch keeps current)."""
-        sm_spools = await self.spoolman.spools()
-        outs, ins, unmapped = [], [], set()
-        for code, s in self.links(sm_spools).items():
-            cached = self.db.cache_get(code)
-            if cached is None:
-                continue
-            cur, there = s.get("location") or "", cached.get("location")
-            if self.locmap.same(cur, there):
-                continue
-            in_slot_sm = self.locmap.slotmap.resolve(cur)
-            in_slot_3dfp = self.locmap.canon(there).startswith("slot:")
-            if not in_slot_sm and not in_slot_3dfp:
-                continue  # shelf differences are left alone
-            ok, val = self.locmap.to_tdfp(cur)
-            if not ok:
-                unmapped.add(in_slot_sm[0])
-                continue
-            (ins if in_slot_sm else outs).append({"short_code": code, "location": val})
-        await self._patch(outs + ins, "slots copied from Spoolman")
-        await self._reconcile_locations(baseline=True)
-        return {"moved_out": len(outs), "moved_in": len(ins), "unmapped_printers": sorted(unmapped)}
 
     async def _empty_archived(self) -> None:
         """A linked spool archived in Spoolman is used up: set it to 0 g in 3DFP, which moves it to
@@ -711,17 +516,6 @@ class Sync:
         return "restored in 3DFP" if res and not any(error_text(r) for r in res) else \
             "3DFP didn't take all of it: check the spool there"
 
-    async def spool_weighed(self, s: dict, active: list[dict]) -> str:
-        """Its weight was typed in on the Spools page: 3DFP gets it now, not after the next print."""
-        code = self._code_of(s) if self.enabled and self.settings.tdfp_weight_push != "off" else None
-        if not code or not self.db.cache_get(code):
-            return ""
-        if self._shared(s, active, code):
-            return "3DFP left alone: another spool has the same 3DFP number"
-        grams = max(0, min(10000, round(float(s["remaining_weight"]))))
-        res = await self._patch([{"short_code": code, "remaining_grams": grams}], "weight from the Spools page")
-        return f"{grams} g in 3DFP" if res and not error_text(res[0]) else "3DFP didn't take the weight; the daily update tries again"
-
     async def delete_in_3dfp(self, s: dict, others: list[dict]) -> str:
         """Before the spool is deleted in Spoolman. Raises when 3DFP refuses, so neither side loses it alone."""
         code = self._code_of(s)
@@ -741,16 +535,22 @@ class Sync:
         try:
             vendor_id = await find_or_create_vendor(self.spoolman, t.get("brand") or t.get("brand_name") or "Unknown")
             name = " ".join(x for x in (t.get("material_type"), t.get("color")) if x) or t.get("color") or code
-            fil = await find_or_create_filament(self.spoolman, vendor_id, name, t.get("material") or "",
-                                                t.get("rgb"))
+            fil, made = await find_or_create_filament(self.spoolman, vendor_id, name, t.get("material") or "",
+                                                      t.get("rgb"))
             await self.spoolman.ensure_text_field(self.settings.link_field, "3DFP code")
-            s = await create_spool(self.spoolman, fil, t.get("remaining_grams"),
-                                   location or self.locmap.from_tdfp(t.get("location")),
+            if self.on_import:
+                fil = await self.on_import(fil, made, t.get("filament_id"))
+            place = location or self.locmap.from_tdfp(t.get("location"))
+            slot = self.locmap.slotmap.resolve(place)
+            if slot and any(self.locmap.slotmap.resolve(s.get("location")) == slot for s in await self.spoolman.spools()):
+                self.note("warning", f"{code} is in {place} in 3DFP, but Spoolman has another spool there: put on Shelf")
+                place = "Shelf"
+            s = await create_spool(self.spoolman, fil, t.get("remaining_grams"), place,
                                    {self.settings.link_field: t["short_code"]})
             if lacks_price(s) and self.settings.default_spool_price is not None:     # the filament may have one
                 s = await self.spoolman.patch(s["id"], {"price": self.settings.default_spool_price})
         except httpx.HTTPError as exc:
-            self.note("warning", f"creating {t['short_code']} in Spoolman failed: {error_text(exc)}")
+            self.note("warning", f"creating {t['short_code']} in Spoolman failed: {http_error(exc)}")
             return None
         self.note("info", f"3DFP {code} → created Spoolman #{s['id']} ({spool_label(s)})")
         await self._patch([{"short_code": code, "external_id": ext_id(s["id"])}], "link")
@@ -785,22 +585,28 @@ class Sync:
             return s
         if self.settings.tdfp_create_in_spoolman and self.db.get("linked_at") \
                 and code not in set(self.db.get("known_codes") or []) and t.get("remaining_grams") != 0 \
+                and not self._gone(t, {s["id"] for s in sm_spools}) \
                 and code not in self.links(await self.spoolman.archived_spools()):
             return await self._create_from(t)
         return None
 
     # -- link wizard ---------------------------------------------------------------
     async def candidates(self) -> dict:
-        res = await self.tdfp.spools()  # full list (one request)
-        self.db.cache_put(res["data"])
-        self._relearn()
-        if res.get("as_of") and not self.db.get("as_of"):
-            self.db.set("as_of", res["as_of"])
+        """What the 3DFP page shows, from the stored copy. 3DFP is asked only when there is none yet."""
+        if not self.db.get("as_of"):
+            res = await self.tdfp.spools()  # full list (one request)
+            self.db.cache_put(res["data"])
+            self._relearn()
+            self.db.set("last_poll", time.time())
+            if res.get("as_of"):
+                self.db.set("as_of", res["as_of"])
+        stored = self.db.cache_all()
         sm_spools = await self.spoolman.spools()
         links = self.links(sm_spools)
-        archived = self.links(await self.spoolman.archived_spools())
+        sm_archived = await self.spoolman.archived_spools()
+        archived, there = self.links(sm_archived), {s["id"] for s in sm_spools + sm_archived}
         linked_sm = {s["id"] for s in links.values()}
-        free_t = [t for t in res["data"] if t.get("short_code") and t["short_code"].upper() not in links]
+        free_t = [t for t in stored if t.get("short_code") and t["short_code"].upper() not in links]
         free_s = [s for s in sm_spools if s["id"] not in linked_sm]
         # Used up: archived in Spoolman, or empty in 3DFP. There's nothing to link or create for those.
         used_up = [t for t in free_t if t["short_code"].upper() in archived]
@@ -818,14 +624,18 @@ class Sync:
             used_t.add(i); used_s.add(j)
             pairs.append({"code": free_t[i]["short_code"], "spool_id": free_s[j]["id"],
                           "score": round(sc, 2), "tdfp": _t_summary(free_t[i]), "spoolman": _s_summary(free_s[j])})
+        left = [t for i, t in enumerate(free_t) if i not in used_t]
+        gone = [t for t in left if self._gone(t, there)]
+        left = [t for t in left if t not in gone]
         return {
             "linked": [{"code": c, "spool_id": s["id"], "spoolman": _s_summary(s),
                         "tdfp": _t_summary(self.db.cache_get(c) or {"short_code": c})}
                        for c, s in sorted(links.items(), key=lambda kv: kv[1]["id"])],
             "pairs": sorted(pairs, key=lambda p: p["score"]),
-            "tdfp_only": [_t_summary(t) for i, t in enumerate(free_t) if i not in used_t and not empty(t)],
+            "tdfp_only": [_t_summary(t) for t in left if not empty(t)],
+            "gone": [{**_t_summary(t), "spool_id": parse_ext(t.get("external_id"))} for t in gone],
             "used_up": [{**_t_summary(t), "spool_id": (archived.get(t["short_code"].upper()) or {}).get("id")}
-                        for t in used_up + [t for i, t in enumerate(free_t) if i not in used_t and empty(t)]],
+                        for t in used_up + [t for t in left if empty(t)]],
             "spoolman_only": [{**_s_summary(s), "same_as": (links.get(self._code(s) or "") or {}).get("id")} for j, s in enumerate(free_s) if j not in used_s],
         }
 
@@ -853,10 +663,6 @@ class Sync:
         self.db.set("linked_at", datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
         self.db.set("known_codes", [t["short_code"].upper() for t in self.db.cache_all()])
         self.note("info", f"link wizard: {done} linked, {created} created in Spoolman")
-        # weights follow Spoolman; locations are NOT pushed here: where the two disagree nothing says
-        # which is current (use "Copy printer slots" on /link deliberately). Record the baseline.
-        await self.push_weights()
-        await self._reconcile_locations(baseline=True)
         return {"linked": done, "created": created}
 
     # -- scheduler -----------------------------------------------------------------
@@ -872,14 +678,6 @@ class Sync:
                 if now >= next_poll:
                     await self.poll()
                     next_poll = now + poll_every
-                if self._weight_due and now >= self._weight_due:
-                    self._weight_due = 0
-                    await self.push_weights()
-                last = self.db.get("last_weight_push") or 0
-                if self.settings.tdfp_weight_push != "off" and now - last > 86400:
-                    await self.push_weights()  # daily reconcile
-                if self.db.get("linked_at") and now - (self.db.get("last_full") or 0) > 86400:
-                    await self.refresh_names("daily check")
             except Exception as exc:  # keep the loop alive
                 self.note("error", f"sync loop error: {exc!r}")
             await asyncio.sleep(30)
@@ -900,13 +698,9 @@ class Sync:
             "enabled": self.enabled,
             "linked_at": self.db.get("linked_at"),
             "last_poll": self.db.get("last_poll"),
-            "last_weight_push": self.db.get("last_weight_push"),
             "requests_since_start": self.tdfp.requests,
             "quota": self.quota(),
-            "weight_push": self.settings.tdfp_weight_push,
             "log": self.log_lines[:60],
-            "slot_mapping": self.locmap.status(),
-            "tdfp_locations": sorted(self.locmap.raw.items(), key=lambda kv: kv[0].lower()),
         }
 
 

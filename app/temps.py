@@ -125,6 +125,33 @@ class Temps:
             if self.done < self.total:
                 await asyncio.sleep(self.pause)
 
+    async def fill_imported(self, fil: dict, made: bool, number: object) -> dict:
+        """A spool just came in from 3DFP: give its filament the temperatures 3DFP has, and if the filament is new, its
+        spool size too. One request, or none when nothing is missing. The import goes on without them if 3DFP fails."""
+        lacks = [k for k in FIELDS if not extra_value(fil, k) and not fil.get(SETTINGS[k])]
+        n, cache = str(number or ""), self.sync.db.get(CACHE) or {}
+        if not n.isdigit() or not (made or lacks):
+            return fil
+        try:
+            body: dict = {}
+            if made or n not in cache:
+                d = await self.sync.tdfp.filament(n)
+                cache[n] = {k: temp_range(d, lo, hi) for k, (_, lo, hi) in FIELDS.items()} if d else None
+                self.sync.db.set(CACHE, cache)
+                for key, src in (("weight", "nominal_weight"), ("spool_weight", "spool_weight")):
+                    if made and d and float(d.get(src) or 0) > 0:
+                        body[key] = float(d[src])
+            new = {k: cache[n][k] for k in lacks if (cache[n] or {}).get(k)}
+            if new:
+                for i, (key, (name, *_)) in enumerate(FIELDS.items()):
+                    await self.spoolman.ensure_range_field(key, name, "°C", 50 + i)
+                body["extra"] = {k: json.dumps(v) for k, v in new.items()}
+            return {**fil, **await self.spoolman.patch_filament(fil["id"], body)} if body else fil
+        except (TdfpError, httpx.HTTPError, TypeError, ValueError) as exc:
+            self.sync.note("warning", f"temperatures of 3DFP filament {n} not filled in: "
+                                      f"{error_text(exc) if isinstance(exc, httpx.HTTPError) else exc}")
+            return fil
+
     async def write(self) -> dict:
         async with self._writing:
             fill = (await self.status())["fill"]

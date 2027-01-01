@@ -61,7 +61,7 @@ class World:
                 f = self.filaments[b["filament_id"]]
                 i = max(self.spools) + 1
                 self.spools[i] = {"id": i, "archived": False, "location": b.get("location", ""),
-                                  "remaining_weight": b.get("remaining_weight"), "extra": b.get("extra", {}),
+                                  "remaining_weight": b.get("remaining_weight"), "initial_weight": b.get("initial_weight"), "extra": b.get("extra", {}),
                                   "filament": {**f, "vendor": self.vendors[f["vendor_id"]]}}
                 return httpx.Response(200, json=self.spools[i])
             if path == "/api/v1/vendor":
@@ -103,6 +103,8 @@ class World:
             m = re.fullmatch(r"/api/v1/filament/(\d+)", path)
             if m and req.method == "PATCH":
                 hits = [s["filament"] for s in self.spools.values() if s["filament"].get("id") == int(m.group(1))]
+                if int(m.group(1)) in self.filaments:
+                    hits.append(self.filaments[int(m.group(1))])
                 body = json.loads(req.content)
                 extra = body.pop("extra", None) or {}
                 if set(extra) - set(self.filament_fields):      # Spoolman refuses extra fields it doesn't know

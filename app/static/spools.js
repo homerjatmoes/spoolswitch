@@ -93,7 +93,7 @@ const full = (() => {
     const w = num('edW', 'Weight left');
     if (w !== s.remaining) { if (w === null) throw new Error('Weight left: type a number, or 0 if it\'s empty'); body.weight = w; }
     if (!Object.keys(body).length) return say('ok', 'Nothing changed.');
-    await act(`/api/spools/${s.id}/edit`, body, r => { stamp = Date.now(); edKey = ''; globalThis.render(); say('ok', ['✓ Saved', r.note, r.tdfp].filter(Boolean).join('; ')); });
+    await act(`/api/spools/${s.id}/edit`, body, r => { stamp = Date.now(); edKey = ''; globalThis.render(); say('ok', ['✓ Saved', r.note].filter(Boolean).join('; ')); });
   }
   function drawPc(s) {
     const t = !app && tag(s);

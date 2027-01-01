@@ -145,10 +145,10 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         from .sync import LocationMap
         sync = Sync(settings, sm, Tdfp(client, settings.tdfp_api_key), SyncDB(db_path),
                     LocationMap(settings.printers, slotmap, settings.location_format))
-        watcher.on_print_end = sync.print_finished
         sync.tdfp.on_quota = lambda q: sync.db.set("quota", q)
-        switcher = Switcher(settings, slotmap, sm, watcher, History(db_path), on_moves=sync.push_moves)
+        switcher = Switcher(settings, slotmap, sm, watcher, History(db_path))
         temps = Temps(sm, sync, settings.data_dir)
+        sync.on_import = temps.fill_imported
         colors = Colors(sm, sync, settings.data_dir)
         logos = spool_labels.Logos(client, settings.data_dir / "logos")
         state.update(measure=Measure(sm), temps=temps, colors=colors, stock=stock.Stock(sm, settings.data_dir), logos=logos, client=client, slotmap=slotmap, sm=sm, watcher=watcher, sync=sync, switcher=switcher)
@@ -546,8 +546,7 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                     note = f"Spoolman keeps it at {s['remaining_weight']:.0f} g, the most this spool can hold"
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"Spoolman: {error_text(exc)}")
-        tdfp = await state["sync"].spool_weighed(s, spools) if "weight" in sent and s.get("remaining_weight") is not None else ""
-        return {"ok": True, "tdfp": tdfp, "note": note}
+        return {"ok": True, "note": note}
 
     @app.post("/api/spools/{spool_id}/archive", dependencies=[Depends(_json_only)])
     async def api_spool_archive(spool_id: int):
@@ -595,16 +594,6 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         await sync.poll()
         return sync.status()
 
-    @app.post("/api/sync/weights")
-    async def api_sync_weights():
-        sync = _need_sync()
-        await sync.push_weights()
-        return sync.status()
-
-    @app.post("/api/sync/push-slots")
-    async def api_push_slots():
-        return await _need_sync().push_slots()
-
     @app.get("/api/link/candidates")
     async def api_link_candidates():
         sync = _need_sync()
@@ -617,6 +606,17 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
     async def api_link_apply(req: LinkReq):
         sync = _need_sync()
         return await sync.apply_links([p.model_dump() for p in req.pairs], req.create)
+
+    @app.post("/api/link/delete", dependencies=[Depends(_json_only)])
+    async def api_link_delete(req: CodeReq):
+        """A 3DFP spool whose Spoolman spool was deleted in Spoolman: delete it in 3DFP too."""
+        try:
+            await _need_sync().delete_gone(req.code)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc))
+        except (TdfpError, httpx.HTTPError) as exc:
+            raise HTTPException(502, f"Not deleted: {exc}")
+        return {"ok": True}
 
     @app.get("/link")
     async def link_page():

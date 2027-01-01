@@ -34,10 +34,6 @@ button:disabled{opacity:.5}
 .arrow{color:var(--dim)}
 input[type=checkbox]{width:20px;height:20px;accent-color:var(--acc)}
 select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px;max-width:100%;min-width:0;width:100%}
-.map{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
-.mp{border:1px solid var(--line);border-radius:10px;padding:8px;font-size:13px}
-.mp b{display:block;font-size:14px;margin-bottom:4px}.mp.bad{border-color:var(--warn)}
-.mp div{display:flex;justify-content:space-between;gap:6px;color:var(--dim)}.mp div span:last-child{color:var(--fg);text-align:right}
 .log{font-size:13px;color:var(--dim);border-bottom:1px solid var(--line);padding:4px 0}
 .log.warning,.log.error{color:var(--warn)}
 .bar{position:fixed;left:0;right:0;bottom:0;background:#1c2440f0;border-top:1px solid var(--line);padding:10px max(12px,env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom));display:flex;gap:8px;justify-content:center}
@@ -51,18 +47,8 @@ details summary.bad{color:#facc15;font-weight:600}
 
 <h2>Status <small id="syncState"></small></h2>
 <div class="card" id="status">Loading…</div>
-
-<div id="mapWrap" style="display:none">
-  <h2>Slot mapping <small id="mapState"></small></h2>
-  <p class="hint">How SpoolSwitch's slots line up with your 3DFP printer slots. Learned from spools 3DFP already has
-     loaded. A printer without a pattern is never written to 3DFP: load one spool into it in 3DFP, then press Sync now,
-     or set <code>tdfp_slot</code> for it in config.yaml.</p>
-  <div class="card" id="mapping"></div>
-  <div class="card"><div class="row" style="justify-content:space-between">
-    <span class="hint" style="flex:1;min-width:220px">Make 3DFP's printer slots match Spoolman (what SpoolSwitch shows on the
-      main page). Only slots are touched; shelf locations are left alone.</span>
-    <button id="pushSlotsBtn">Copy printer slots → 3DFP</button></div></div>
-</div>
+<p class="hint">New spools you add in 3DFP come into Spoolman by themselves, and spools you archive or delete on the Spools tab are
+  updated in 3DFP. Weights and locations are kept in Spoolman only. This page shows the stored 3DFP data: <b>Sync now</b> asks 3DFP for changes.</p>
 
 <div id="wizard" style="display:none">
   <h2>Suggested links <small id="pairCount"></small></h2>
@@ -73,6 +59,10 @@ details summary.bad{color:#facc15;font-weight:600}
   <h2>Only in 3DFP <small id="tOnlyCount"></small></h2>
   <p class="hint">Pick the Spoolman spool by hand, or tick "create" to add it to Spoolman.</p>
   <div class="card" id="tonly"></div>
+
+  <div id="goneWrap" hidden><h2>Deleted in Spoolman <small id="goneCount"></small></h2>
+  <p class="hint">Their Spoolman spool isn't there anymore. Delete them in 3DFP too, or tick "create" to add them to Spoolman again.</p>
+  <div class="card" id="gone"></div></div>
 
   <details id="usedBox"><summary id="usedSum">Used up</summary>
     <p class="hint">Empty in 3DFP, or archived in Spoolman. Nothing to do here.</p><div class="card" id="used"></div></details>
@@ -106,7 +96,8 @@ const bg = s => { const c = (s.colors || []).filter(x => /^#[0-9A-F]{6}([0-9A-F]
   if (n < 2) return esc(c[0] || s.color || s.rgb) || '#555';
   return s.color_direction === 'longitudinal' ? `linear-gradient(90deg,${c.join(',')})`
     : `linear-gradient(90deg,${c.map((x, i) => `${x} ${i * 100 / n}% ${(i + 1) * 100 / n}%`).join(',')})`; };
-const tSp = t => `<div class="sp"><span class="sw" style="background:${bg(t)}"></span><span class="t"><b>${esc(t.brand)} ${esc(t.material)} ${esc(t.color)}</b><small>3DFP ${esc(t.code)}${t.remaining != null ? ' · ' + t.remaining + ' g' : ''} · ${esc(t.location)}</small></span></div>`;
+// A linked spool's weight and location are Spoolman's: 3DFP's own aren't kept up.
+const tSp = (t, linked) => `<div class="sp"><span class="sw" style="background:${bg(t)}"></span><span class="t"><b>${esc(t.brand)} ${esc(t.material)} ${esc(t.color)}</b><small>3DFP ${esc(t.code)}${linked ? '' : `${t.remaining != null ? ' · ' + t.remaining + ' g' : ''} · ${esc(t.location)}`}</small></span></div>`;
 const sSp = s => `<div class="sp"><span class="sw" style="background:${bg(s)}"></span><span class="t"><b>${esc(s.label)}</b><small>Spoolman #${s.id}${s.remaining != null ? ' · ' + s.remaining + ' g' : ''}${s.location ? ' · ' + esc(s.location) : ''}</small></span></div>`;
 let cand = null;
 
@@ -119,10 +110,9 @@ async function loadStatus() {
   }
   $('#status').innerHTML = `<div class="row hint" style="margin-bottom:6px">
       <span>Linked: ${st.linked_at ? new Date(st.linked_at).toLocaleString() : '<b style="color:var(--warn)">not yet. Review the links below</b>'}</span>
-      <span>· Last poll: ${ago(st.last_poll)}</span><span>· Weights pushed: ${ago(st.last_weight_push)} (${esc(st.weight_push)})</span>
+      <span>· Data from 3DFP: ${ago(st.last_poll)}</span>
       <span>· API calls since start: ${st.requests_since_start}</span></div>` +
     activityLog(st.log);
-  renderMapping(st);
   return st;
 }
 
@@ -139,17 +129,6 @@ function activityLog(lines) {
     '</details>';
 }
 
-function renderMapping(st) {
-  $('#mapWrap').style.display = '';
-  const bad = st.slot_mapping.filter(m => !m.pattern).length;
-  $('#mapState').innerHTML = bad ? `<span style="color:var(--warn)">${bad} printer(s) not mapped</span>` : 'all printers mapped';
-  $('#mapping').innerHTML = '<div class="map">' + st.slot_mapping.map(m => `<div class="mp ${m.pattern ? '' : 'bad'}"><b>${esc(m.printer)}</b>` +
-    (m.pattern ? m.slots.map(x => `<div><span>${esc(x.spoolswitch)}</span><span>${esc(x.tdfp)}</span></div>`).join('') + `<div><span></span><span class="hint">${esc(m.source)}</span></div>`
-               : '<div><span>no 3DFP slots found yet</span></div>') + '</div>').join('') + '</div>' +
-    `<details><summary>Location names 3DFP reports (${st.tdfp_locations.length})</summary>` +
-    (st.tdfp_locations.map(([n, c]) => `<div class="log">${esc(n)} · ${c}</div>`).join('') || '<div class="hint">none cached yet</div>') + '</details>';
-}
-
 function render() {
   const c = cand;
   $('#pairCount').textContent = c.pairs.length + ' found';
@@ -157,12 +136,14 @@ function render() {
   const opts = '<option value="">choose Spoolman spool…</option>' + c.spoolman_only.map(s => `<option value="${s.id}">#${s.id} ${esc(s.label)}${s.remaining != null ? ' · ' + s.remaining + ' g' : ''}</option>`).join('');
   $('#tOnlyCount').textContent = c.tdfp_only.length;
   $('#tonly').innerHTML = c.tdfp_only.map(t => `<div class="pair"><span></span>${tSp(t)}<span class="arrow">→</span><div class="row"><select data-code="${esc(t.code)}">${opts}</select><label class="row hint"><input type="checkbox" data-create="${esc(t.code)}"> create</label></div></div>`).join('') || '<div class="hint">None.</div>';
+  $('#goneWrap').hidden = !c.gone.length; $('#goneCount').textContent = c.gone.length;
+  $('#gone').innerHTML = c.gone.map(t => `<div class="pair"><span></span>${tSp(t)}<span class="arrow"></span><div class="row"><button data-del="${esc(t.code)}">Delete in 3DFP</button><label class="row hint"><input type="checkbox" data-create="${esc(t.code)}"> create</label></div></div>`).join('');
   $('#usedSum').textContent = `Used up (${c.used_up.length})`;
   $('#used').innerHTML = c.used_up.map(t => `<div class="pair"><span></span>${tSp(t)}<span class="arrow"></span><span class="row hint">${t.spool_id ? 'archived in Spoolman, #' + t.spool_id : 'not in Spoolman'}</span></div>`).join('') || '<div class="hint">None.</div>';
   $('#sOnlySum').textContent = `Only in Spoolman (${c.spoolman_only.length})`;
   $('#sonly').innerHTML = c.spoolman_only.map(s => `<div class="pair"><span></span>${sSp(s)}<span class="arrow"></span><span class="row hint">${s.same_as ? `same 3DFP number as #${s.same_as}: one of them may be a duplicate` : ''}</span></div>`).join('') || '<div class="hint">None.</div>';
   $('#linkedSum').textContent = `Already linked (${c.linked.length})`;
-  $('#linked').innerHTML = c.linked.map(l => `<div class="pair"><span></span>${tSp(l.tdfp)}<span class="arrow">→</span>${sSp(l.spoolman)}</div>`).join('') || '<div class="hint">None yet.</div>';
+  $('#linked').innerHTML = c.linked.map(l => `<div class="pair"><span></span>${tSp(l.tdfp, true)}<span class="arrow">→</span>${sSp(l.spoolman)}</div>`).join('') || '<div class="hint">None yet.</div>';
   document.querySelectorAll('#wizard input, #wizard select').forEach(e => e.onchange = count);
   count();
 }
@@ -191,14 +172,12 @@ $('#applyBtn').onclick = async () => {
   try { const r = await api("/api/link/apply", selection()); await loadCandidates(); await loadStatus(); $('#applyBtn').textContent = `Linked ${r.linked}, created ${r.created}`; }
   catch (e) { alert(e.message); count(); }
 };
-$('#pushSlotsBtn').onclick = async () => {
-  if (!confirm("Set every printer slot in 3DFP to match Spoolman? Spools 3DFP has in a slot that Spoolman doesn't will be moved out of it.")) return;
-  $('#pushSlotsBtn').disabled = true;
-  try {
-    const r = await api('/api/sync/push-slots', {});
-    alert(`Done: ${r.moved_in} moved into slots, ${r.moved_out} moved out` + (r.unmapped_printers.length ? `. Not mapped, skipped: ${r.unmapped_printers.join(', ')}` : ''));
-    await loadStatus();
-  } catch (e) { alert(e.message); } finally { $('#pushSlotsBtn').disabled = false; }
+$('#gone').onclick = async e => {
+  const b = e.target.closest('[data-del]'); if (!b) return;
+  const t = cand.gone.find(x => x.code === b.dataset.del);
+  if (!confirm(`Delete ${t.brand} ${t.material} ${t.color} (${t.code}) in 3DFP for good? This can't be undone.`)) return;
+  b.disabled = true;
+  try { await api('/api/link/delete', {code: t.code}); await loadCandidates(); await loadStatus(); } catch (err) { alert(err.message); b.disabled = false; }
 };
 $('#syncBtn').onclick = async () => {
   $('#syncBtn').disabled = true;
