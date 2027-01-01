@@ -59,6 +59,8 @@ dialog h3{margin:0 0 8px;font-size:21px}dialog p{margin:0 0 16px;color:#c5cde2}
 .full .panel button.pri{background:var(--acc)}.full .panel .seg button[aria-pressed=true]{background:#2b365e}
 .full .acts button{padding:13px 0;font-size:16px}
 .full .box{min-height:0}
+#finders{display:grid;gap:10px;padding-top:12px}#finders.both{grid-template-columns:1fr 1fr}#finders .acts{padding:0}#finders #scan{padding:13px 0;font-weight:700}
+.full #finders #read{background:var(--card);border-color:var(--line);color:inherit}#scanSlot{width:100%;font-weight:600}
 .full.findy .acts div{grid-template-columns:1fr}.full.findy #write,.full.findy #format{display:none}
 .full #other{margin:0 0 10px;padding:6px 0}
 #list em{margin-left:auto;font-style:normal;color:var(--dim);font-size:14px;white-space:nowrap}
@@ -84,7 +86,7 @@ dialog h3{margin:0 0 8px;font-size:21px}dialog p{margin:0 0 16px;color:#c5cde2}
 </head>
 <body>
 <div id="top" data-tab="rfid"></div><script src="/static/nav.js?v=2"></script>
-<script src="/static/qidi.js?v=2"></script><script src="/static/spools.js?v=2"></script>
+<script src="/static/qidi.js?v=2"></script><script src="/static/jsQR.js"></script><script src="/static/camera.js?v=2"></script><script src="/static/spools.js?v=2"></script>
 <p class="hint" id="noApp" hidden>Reading and writing tags needs the SpoolSwitch app on an Android phone (version 1.2 or newer). Here you can look up what a spool's tag would hold.</p>
 <div id="res" class="res" hidden role="status" aria-live="polite"></div>
 <div id="find">
@@ -189,6 +191,7 @@ function render() {
     const words = $('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
     let list = spools.filter(x => words.every(w => x.find.includes(w)));
     if (unknownUid && unknownUid.ids) list = list.filter(x => unknownUid.ids.includes(x.id));
+    if (FULL && full.only) list = list.filter(x => full.only.includes(x.id));
     if (FULL) page = Math.max(0, Math.min(page, Math.ceil(list.length / PAGE) - 1));
     $('#count').textContent = unknownUid ? 'Which spool is this tag on? It will be remembered.' : FULL ? full.count(list) : many(list) + (list.length > PAGE ? `, first ${PAGE} shown` : '');
     if (FULL) full.pager(list.length);
@@ -291,7 +294,7 @@ $('#read').onclick = () => start('read');
 $('#write').onclick = () => start('write');
 $('#format').onclick = () => start('format');
 $('#other').onclick = () => { if (FULL && full.back()) return; if (job) { app.cancel(); job = null; } one = null; unknownUid = null; $('#q').value = ''; say('', ''); render(); };
-$('#q').oninput = () => { page = 0; render(); };
+$('#q').oninput = () => { page = 0; if (FULL) full.only = null; render(); };
 $('#list').onclick = async e => {
   const b = e.target.closest('[data-id]'); if (!b) return;
   if (b.dataset.id === 'all') { unknownUid.ids = null; render(); return; }

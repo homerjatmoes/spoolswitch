@@ -70,11 +70,12 @@ in, which stays signed in for 180 days after its last use. Sign in over HTTPS, n
 
 ## Spools
 
-The **Spools** tab has everything for one spool in one place. Search the list (20 a page, newest first) and open a spool to:
+The **Spools** tab has everything for one spool in one place. Search the list (20 a page, newest first), scan a label's QR code
+(a slot's label opens the spool in it) or read a tag, and open a spool to:
 
 - print its label, in either size
 - read, write and format its QIDI or Creality tag (in the Android app; a computer gets the QIDI data to copy, or as `.mct`)
-- move it to a printer slot, a shelf or a new location. Each change asks first and can be undone
+- move it to a printer slot (tap it or scan its label), a shelf or a new location. Each change asks first and can be undone
 - **archive** it: archived in Spoolman and 0 g in 3DFP at once. **Show archived** lists those, to restore one with its weight
 - **delete** it for good, in 3DFP first and then in Spoolman. If 3DFP refuses, nothing is deleted. If another spool has the
   same 3DFP number (a duplicate), the 3DFP spool stays

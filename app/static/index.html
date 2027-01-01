@@ -31,10 +31,6 @@ button:disabled{opacity:.5}
 .chip.set{border-style:solid;border-color:var(--acc)}
 .chip small{display:block;color:var(--dim);font-size:12px}
 .chip b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#cam{display:none;margin:8px 0;position:relative;border-radius:12px;overflow:hidden;background:#000}
-#cam video{width:100%;display:block;max-height:46vh;object-fit:cover}
-#cam .frame{position:absolute;inset:18% 18%;border:2px solid rgba(255,255,255,.7);border-radius:12px;pointer-events:none}
-#camMsg{color:var(--dim);font-size:13px;margin:4px 0}
 .printer{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px}
 .printer header{display:flex;justify-content:space-between;font-weight:600;margin-bottom:6px}
 .printer header span{font-weight:400;font-size:12px;color:var(--dim)}
@@ -79,9 +75,7 @@ a{color:var(--acc)}
   <button id="unloadBtn" style="display:none">Empty slot</button>
   <button id="clearBtn">Clear</button>
 </div>
-<div id="cam"><video id="vid" playsinline muted></video><div class="frame"></div></div>
-<div id="zoomRow" class="row" style="display:none;margin:4px 0"><small style="color:var(--dim)">Zoom</small><input id="zoom" type="range" style="flex:1"></div>
-<div id="camMsg"></div>
+<div id="camHost"></div>
 <div class="row" style="margin-top:4px">
   <input id="manual" type="search" placeholder="Type a code or location (e.g. Den C, 181)" style="margin:0">
   <button id="manualGo">Go</button>
@@ -107,7 +101,7 @@ a{color:var(--acc)}
 
 <div id="toast"><span id="toastMsg"></span><span class="row"><button id="undoBtn">Undo</button><button id="toastX">✕</button></span></div>
 
-<script src="/static/jsQR.js"></script>
+<script src="/static/jsQR.js"></script><script src="/static/camera.js?v=2"></script>
 <script>
 const $ = s => document.querySelector(s);
 const sel = {slot: null, spool: null, code: null};   // slot: {key,location}; spool: {id,label,...}; code: unlinked 3DFP code
@@ -300,72 +294,10 @@ $('#unloadBtn').onclick = async () => {
 let qt; $('#q').oninput = () => { if ($('#q').value.trim()) spoolsOpen(true, false); clearTimeout(qt); qt = setTimeout(loadSpools, 200); };
 
 // ---- camera scanning ----------------------------------------------------------------
-// Small 3DFP labels have dense QR codes: ask for a high-res stream, read the framed center at full
-// resolution (alternating with the whole frame), try inverted codes too, and offer zoom where the
-// camera supports it.
-let stream = null, detector = null, raf = 0;
-async function startCam() {
-  if (!window.isSecureContext) { $('#camMsg').textContent = 'Camera needs HTTPS. Open this page through your HTTPS address (PUBLIC_URL), or use the lists below.'; return; }
-  if (!navigator.mediaDevices?.getUserMedia) { $('#camMsg').textContent = 'This browser has no camera access.'; return; }
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {
-      facingMode: {ideal: 'environment'}, width: {ideal: 1920}, height: {ideal: 1080}}});
-  } catch (e) { $('#camMsg').textContent = 'Camera blocked: ' + e.message; return; }
-  const track = stream.getVideoTracks()[0];
-  const caps = track.getCapabilities ? track.getCapabilities() : {};
-  try { if (caps.focusMode && caps.focusMode.includes('continuous')) await track.applyConstraints({advanced: [{focusMode: 'continuous'}]}); } catch (e) {}
-  const zoom = $('#zoom');
-  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
-    zoom.min = caps.zoom.min; zoom.max = Math.min(caps.zoom.max, caps.zoom.min * 5); zoom.step = caps.zoom.step || 0.1;
-    zoom.value = Math.min(zoom.max, caps.zoom.min * 2);
-    const apply = () => track.applyConstraints({advanced: [{zoom: +zoom.value}]}).catch(() => {});
-    zoom.oninput = apply; apply(); $('#zoomRow').style.display = 'flex';
-  } else $('#zoomRow').style.display = 'none';
-  const v = $('#vid'); v.srcObject = stream; await v.play();
-  $('#cam').style.display = 'block'; $('#scanBtn').textContent = 'Stop camera';
-  $('#camMsg').textContent = 'Point at a slot label, then a spool label. Hold small labels inside the box, about a hand-width away.';
-  if ('BarcodeDetector' in window) { try { detector = new BarcodeDetector({formats: ['qr_code']}); } catch (e) { detector = null; } }
-  const cv = document.createElement('canvas'), ctx = cv.getContext('2d', {willReadFrequently: true});
-  let tick = 0, busyScan = false;
-  const found = text => { if (scanPaused) return; $('#camMsg').textContent = 'Read: ' + text.slice(0, 90); handleText(text, true); };
-  const grab = (crop, maxSide) => {
-    const w = v.videoWidth, h = v.videoHeight;
-    const sx = crop ? w * 0.18 : 0, sy = crop ? h * 0.18 : 0, sw = crop ? w * 0.64 : w, sh = crop ? h * 0.64 : h;
-    const sc = Math.min(1, maxSide / Math.max(sw, sh));
-    cv.width = Math.round(sw * sc); cv.height = Math.round(sh * sc);
-    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(v, sx, sy, sw, sh, 0, 0, cv.width, cv.height);
-    return cv;
-  };
-  const loop = async () => {
-    if (!stream) return;
-    if (v.readyState >= 2 && !busyScan && !scanPaused && (++tick % 2 === 0)) {
-      busyScan = true;
-      const crop = (tick / 2) % 2 === 1;   // alternate: framed center at full res / whole frame
-      try {
-        if (detector) {
-          const codes = await detector.detect(crop ? grab(true, 1400) : v);
-          const vals = [...new Set(codes.map(c => c.rawValue))];
-          if (vals.length > 1) $('#camMsg').textContent = 'Several labels in view: move closer to just one.';
-          else if (vals.length) found(vals[0]);
-        } else {
-          const c = grab(crop, crop ? 1400 : 800);   // center crop of a 1080p frame stays at full res
-          const img = ctx.getImageData(0, 0, c.width, c.height);
-          const r = jsQR(img.data, img.width, img.height, {inversionAttempts: crop ? 'attemptBoth' : 'dontInvert'});
-          if (r && r.data) found(r.data);
-        }
-      } catch (e) {}
-      busyScan = false;
-    }
-    raf = requestAnimationFrame(loop);
-  };
-  loop();
-}
-function stopCam() {
-  cancelAnimationFrame(raf); if (stream) stream.getTracks().forEach(t => t.stop()); stream = null;
-  $('#cam').style.display = 'none'; $('#zoomRow').style.display = 'none'; $('#scanBtn').textContent = 'Scan with camera'; $('#camMsg').textContent = '';
-}
-$('#scanBtn').onclick = () => stream ? stopCam() : startCam();
+const cam = Camera($('#camHost'), {hint: 'Point at a slot label, then a spool label. Hold small labels inside the box, about a hand-width away.',
+  paused: () => scanPaused, found: text => { cam.say('Read: ' + text.slice(0, 90)); handleText(text, true); },
+  changed: on => { $('#scanBtn').textContent = on ? 'Stop camera' : 'Scan with camera'; }});
+$('#scanBtn').onclick = () => cam.on ? cam.stop() : cam.start();
 
 // ---- boot ----------------------------------------------------------------------------
 (async () => {

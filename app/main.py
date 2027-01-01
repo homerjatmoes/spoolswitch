@@ -431,6 +431,10 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
         except httpx.HTTPError as exc:
             raise HTTPException(502, f"Spoolman: {error_text(exc)}")
 
+    def _is_archived(s: dict) -> dict:
+        return {"kind": "unknown", "archived_id": s["id"],
+                "error": f"#{s['id']} {summarize(s)['label']} is archived. Restore it on the Spools tab to use it."}
+
     @app.post("/api/resolve")
     async def api_resolve(req: ScanReq):
         res = parse_scan(req.text, state["slotmap"])
@@ -443,6 +447,8 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
                 hit = await state["sync"].lookup(res["code"])  # via 3DFP: linked by external_id, or new
             if hit:
                 res = {"kind": "spool", "spool_id": hit["id"], "via": "3dfp", "code": res["code"]}
+            elif old := next((s for s in await _archived() if (extra_value(s, settings.link_field) or "").lower() == code), None):
+                return _is_archived(old)
             else:
                 res["linked"] = False
         if res["kind"] == "tdfp_filament":
@@ -464,7 +470,8 @@ def create_app(settings: Settings | None = None, http: httpx.AsyncClient | None 
             spools = await _spools()
             hit = next((s for s in spools if s["id"] == res["spool_id"]), None)
             if not hit:
-                res = {"kind": "unknown", "error": f"spool {res['spool_id']} not found (archived?)"}
+                old = next((s for s in await _archived() if s["id"] == res["spool_id"]), None)
+                res = _is_archived(old) if old else {"kind": "unknown", "error": f"Spool #{res['spool_id']} isn't in Spoolman"}
             else:
                 res["spool"] = summarize(hit)
         return res

@@ -2,7 +2,7 @@
 // archive, restore and delete. rfid.html keeps the list, the color box and everything about tags, for both pages.
 const full = (() => {
   const SIZES = ['40x30', '50x30'], el = id => document.getElementById(id);
-  let size = SIZES[0], st = null, places = [], open = new Set(), pushed = false, stamp = Date.now(), typing = false, busy = false;
+  let size = SIZES[0], st = null, places = [], open = new Set(), pushed = false, cams = [], stamp = Date.now(), typing = false, busy = false;
   try { const v = localStorage.getItem('labelSize'); if (SIZES.includes(v)) size = v; } catch (e) {}
   const me = () => byId(one), urlId = () => +new URLSearchParams(location.search).get('id') || null;
   const short = s => `#${s.id} ${s.brand} ${s.name}`.trim();
@@ -13,13 +13,51 @@ const full = (() => {
     const wrap = (title, ...nodes) => { const d = document.createElement('section'); d.className = 'panel'; d.innerHTML = `<h3>${title}</h3>`; d.append(...nodes); return d; };
     const div = id => { const d = document.createElement('div'); d.id = id; return d; };
     const left = document.createElement('div'), right = document.createElement('div'), to = document.querySelector('#one .to');
-    const label = wrap('Label', div('lab')), tag = wrap('RFID tag', to, div('pc')), place = wrap('Location', div('where')), end = wrap('Used up or a mistake?', div('end'));
+    const label = wrap('Label', div('lab')), tag = wrap('RFID tag', to, div('pc')), place = wrap('Location', div('slotScan'), div('where')), end = wrap('Used up or a mistake?', div('end'));
     label.id = 'pLabel'; tag.id = 'pTag'; place.id = 'pPlace'; end.id = 'pEnd'; end.firstChild.id = 'endT';
     left.append(el('box'), label, tag); right.append(place, end);
     el('other').textContent = '‹ Back to the list';
     el('one').prepend(el('other')); el('one').append(left, right);
     el('q').placeholder = 'Search brand, type, color, location, number';
     el('arch').hidden = false;
+    const finders = div('finders'), list = div('camList'), slot = div('camSlot');
+    finders.innerHTML = '<button id="scan" class="pri"></button>'; el('q').after(finders, list);
+    el('slotScan').innerHTML = '<button id="scanSlot"></button>'; el('slotScan').append(slot);
+    const camera = (host, btn, idle, hint, f) => {
+      let last = {text: '', t: 0}, reading = false;
+      const c = Camera(host, {hint, paused: () => reading, changed: on => { el(btn).textContent = on ? 'Stop camera' : idle; }, found: async text => {
+        if (text === last.text && Date.now() - last.t < 15000) return;       // the same label, still in view
+        last = {text, t: Date.now()}; reading = true;
+        try { const wrong = await f(await api('/api/resolve', {text}), text); if (wrong) c.say(wrong); } catch (e) { c.say(e.message); } finally { reading = false; }
+      }});
+      el(btn).onclick = () => { const on = c.on; stop(); if (!on) c.start(); };
+      cams.push(c); c.stop();
+    };
+    camera(list, 'scan', 'Scan QR code', 'Point at a spool label, yours or a 3DFP one. The spool opens by itself.', scanned);
+    camera(slot, 'scanSlot', 'Scan slot label', `Point at the slot's label. You confirm the move next.`, scannedSlot);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) camsOff(); });
+  }
+  const camsOff = () => cams.forEach(c => c.stop()), buzz = () => { if (navigator.vibrate) navigator.vibrate(30); };
+
+  // ---- a label read by the camera. What comes back is shown under the picture, and the camera stays on.
+  async function scanned(r, text) {
+    let id = r.kind === 'spool' ? r.spool.id : r.archived_id;
+    if (r.kind === 'slot') {
+      await fresh();
+      const p = st.printers.find(p => p.name === r.printer), x = p.slots[r.index];
+      if (!x.spool) return x.conflict ? `Several spools are in ${pname(p)}, slot ${x.label}: search for the one you want.` : `${pname(p)}, slot ${x.label} is empty.`;
+      id = x.spool.id;
+    }
+    if (r.kind === 'choose') { stop(); buzz(); if (full.archived) await setArchived(false); el('q').value = ''; full.only = r.spools.map(s => s.id); page = 0; globalThis.render(); say('ok', r.message); return; }
+    if (!id) return r.kind === 'tdfp' ? `3DFP label ${r.code} isn't linked to a spool yet. Link it on the 3DFP tab.` : r.error || 'Not a spool or slot label: ' + text.slice(0, 60);
+    buzz(); stop();
+    if (!byId(id)) await load();                                             // new since the page was opened
+    if (!byId(id)) await setArchived(!full.archived);
+    if (byId(id)) choose(id); else say('err', `Spool #${id} isn't in Spoolman.`);
+  }
+  async function scannedSlot(r) {
+    if (r.kind !== 'slot') return r.kind === 'unknown' && !r.archived_id ? r.error || 'Not a slot label.' : `That's a spool label. Scan the slot's own label.`;
+    buzz(); camsOff(); await toSlot(r.key);
   }
 
   // ---- drawing
@@ -56,7 +94,8 @@ const full = (() => {
     document.body.classList.toggle('findy', !s);
     el('one').classList.toggle('on', !!s);
     el('acts').hidden = !app || full.archived;
-    if (!s) { el('q').after(el('acts')); drawn = ''; if (!one && urlId()) { history.replaceState(null, '', '/spools'); pushed = false; } if (!job) el('read').textContent = 'Read a tag'; return; }
+    el('finders').classList.toggle('both', !!app && !full.archived);
+    if (!s) { el('finders').append(el('acts')); drawn = ''; if (!one && urlId()) { history.replaceState(null, '', '/spools'); pushed = false; } if (!job) el('read').textContent = 'Read a tag'; return; }
     el('pTag').append(el('acts'));
     for (const id of ['pLabel', 'pTag', 'pPlace']) el(id).hidden = s.archived;
     const key = [s.id, size, stamp].join();
@@ -77,7 +116,7 @@ const full = (() => {
     if (urlId() !== id) { history[urlId() ? 'replaceState' : 'pushState'](null, '', '/spools?id=' + id); pushed = true; }
     fresh().catch(e => say('err', e.message));
   }
-  function stop() { if (job) { app.cancel(); job = null; } unknownUid = null; say('', ''); }
+  function stop() { camsOff(); if (job) { app.cancel(); job = null; } unknownUid = null; say('', ''); }
   function back() {
     stop();
     if (pushed) { pushed = false; history.back(); } else { one = null; globalThis.render(); }
@@ -90,7 +129,7 @@ const full = (() => {
     if (id) fresh().catch(e => say('err', e.message));
   }
   window.addEventListener('popstate', () => { stop(); pushed = false; show(urlId()).catch(e => say('err', e.message)); });
-  async function setArchived(on) { full.archived = on; page = 0; await load(); }
+  async function setArchived(on) { full.archived = on; full.only = null; page = 0; await load(); }
 
   // ---- places
   async function fresh() {
@@ -159,6 +198,7 @@ const full = (() => {
   async function start() {
     build();
     const on = (id, type, f) => el(id).addEventListener(type, e => Promise.resolve(f(e)).catch(err => say('err', err.message)));
+    el('read').addEventListener('click', camsOff);
     on('prev', 'click', () => { page--; globalThis.render(); scrollTo(0, 0); });
     on('next', 'click', () => { page++; globalThis.render(); scrollTo(0, 0); });
     on('arch', 'click', () => { stop(); return setArchived(!full.archived); });
@@ -177,5 +217,5 @@ const full = (() => {
     await load();
     if (id) await show(id);
   }
-  return {archived: false, start, render, count, pager, opened, back};
+  return {archived: false, only: null, start, render, count, pager, opened, back};
 })();

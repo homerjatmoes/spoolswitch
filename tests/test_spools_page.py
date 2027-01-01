@@ -101,3 +101,12 @@ def test_empty_in_3dfp_without_a_spool_is_used_up(client, world, tdfp):
     assert cand["tdfp_only"] == [] and [(t["code"], t["spool_id"]) for t in cand["used_up"]] == [("ZZZ999", None)]
     [dup] = cand["spoolman_only"]
     assert {dup["id"], dup["same_as"]} == {3, 9}
+
+
+def test_scanning_an_archived_spool_says_so(client, world, tdfp):
+    link_all(client)
+    world.spools[1]["archived"] = True
+    for text in ("web+spoolman:s-1", "https://3dfilamentprofiles.com/my/spool/AAA111"):
+        r = client.post("/api/resolve", json={"text": text}).json()
+        assert r["kind"] == "unknown" and r["archived_id"] == 1 and "archived" in r["error"]
+    assert "isn't in Spoolman" in client.post("/api/resolve", json={"text": "web+spoolman:s-99"}).json()["error"]
